@@ -102,6 +102,51 @@ Implemented families include:
 - radical and inverse-trig templates such as `1/sqrt(1-x^2)` and
   `q'(x)/sqrt(q(x))`.
 
+## What Actually Improved Since The Legacy String Stage
+
+The migration was not only a refactor. The old string-rule stage already handled
+basic powers, linear `sin`/`cos`/`exp`, some derivative-factor substitutions, and
+the simplest integration-by-parts cases. The v4 line kept those families and
+added larger mathematical surface area on top of a safer AST foundation.
+
+Representative additions that were not handled by the legacy string-rule path:
+
+| Family | Example | Current output |
+| --- | --- | --- |
+| `u' * ln(u)` substitution | `x*ln(x^2+1)` | `1/2*((x^2+1)*ln(x^2+1)-(x^2+1))` |
+| recursive parts beyond `x*f(ax+b)` | `x^2*exp(2*x+1)` | `1/2*x^2*exp(2*x+1)-(1/2*x*exp(2*x+1)-1/4*exp(2*x+1))` |
+| expanded split rational denominator | `1/(x^2-1)` | `1/2*ln|x-1|-1/2*ln|x+1|` |
+| repeated linear factor after expansion | `1/(x^2+2*x+1)` | `-((x+1)^-1)` |
+| irreducible quadratic denominator | `1/(x^2+1)` | `atan(x)` |
+| shifted irreducible quadratic | `1/(x^2+2*x+2)` | `atan(x+1)` |
+| general quadratic denominator | `1/(2*x^2+x+3)` | `2/sqrt(23)*atan((4*x+1)/sqrt(23))` |
+| mixed linear and quadratic factors | `1/((x^2+1)*(x+1))` | `1/2*ln|x+1|-1/4*ln|x^2+1|+1/2*atan(x)` |
+| quartic rational factorization | `1/(x^4-1)` | `1/4*ln|x-1|-1/4*ln|x+1|-1/2*atan(x)` |
+| repeated quadratic factor | `1/(x^2+1)^2` | `1/2*x*(x^2+1)^-1+1/2*atan(x)` |
+| expanded repeated quadratic | `1/(x^4+2*x^2+1)` | `1/2*x*(x^2+1)^-1+1/2*atan(x)` |
+| tangent family | `tan(2*x+1)` | `-(1/2)*ln|cos(2*x+1)|` |
+| trig power reduction | `sin(x)^2` | `1/2*x-1/4*sin(2*x)` |
+| higher trig powers | `cos(x)^4` | `1/4*cos(x)^3*sin(x)+3/4*(1/2*x+1/4*sin(2*x))` |
+| trig product-to-sum | `sin(3*x)*sin(x)` | `1/4*sin(2*x)-1/8*sin(4*x)` |
+| exponential-trig cyclic parts | `exp(2*x)*cos(3*x)` | `1/13*exp(2*x)*(2*cos(3*x)+3*sin(3*x))` |
+| inverse-trig radical | `1/sqrt(1-x^2)` | `asin(x)` |
+| scaled inverse-trig radical | `1/sqrt(4-x^2)` | `asin(1/2*x)` |
+| derivative over radical | `x/sqrt(x^2+1)` | `sqrt(x^2+1)` |
+
+There were also quality improvements where the mathematical family already
+existed but the old path used float-flavored string construction:
+
+| Input | Earlier style | Current style |
+| --- | --- | --- |
+| `sin(1/3*x)` | `-(1/0.333333333333333)*cos(0.333333333333333*x)` | `-3*cos(1/3*x)` |
+| `1/(2/3*x+1/5)` | `1.5*(ln|0.666666666666667*x+0.2|)` | `3/2*ln|2/3*x+1/5|` |
+| `x/(2/3*(x^2+1)+1/5)` | `0.750000000000002*(ln|0.666666666666667*(x^2+1)+0.2|)` | `3/4*ln|2/3*(x^2+1)+1/5|` |
+
+One important correction was not just "more coverage": an old special-case
+string template for forms equivalent to `1/(x^8-x^6)` produced a wrong leading
+`ln|x|` term. The current path routes those inputs through verified partial
+fractions and returns the rational-power terms correctly.
+
 ## Architecture
 
 The important architectural shift is that integration is now AST-first. Earlier
