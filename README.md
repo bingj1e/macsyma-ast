@@ -1,9 +1,34 @@
 # Macsyma AST
 
-AST-first symbolic integration engine in Python, evolving from rule-based
-calculus toward strategy-guided integration.
+Macsyma AST is a small symbolic integration engine written in Python. The project
+started as a rule-based calculus script and has been migrated into an AST-first
+integrator with explicit parsing, normalization, rule dispatch, rational-function
+support, and numeric regression checks.
 
 Current version: `4.5.0`
+
+The near-term direction is to move from "a large set of direct rules" toward a
+two-layer integrator:
+
+1. deterministic AST rules for known mathematical templates;
+2. a bounded strategy layer that can try rewrites, substitutions, and recursive
+   decomposition when no direct rule matches.
+
+## Why This Project Exists
+
+This repository is intentionally educational and engineering-oriented. It is not
+trying to compete with SymPy. Instead, it is a compact codebase for learning how a
+symbolic integrator grows:
+
+- from string matching to parsed ASTs;
+- from ad hoc formatting to structured result nodes;
+- from isolated rules to shared algebra utilities;
+- from manually inspected examples to numeric derivative regression tests;
+- from a monolithic file to modules with clearer ownership.
+
+That makes the project useful as a study case for parser design, symbolic
+normalization, rule dispatch, partial fractions, regression testing, and iterative
+software architecture.
 
 ## Quick Start
 
@@ -13,22 +38,203 @@ python -m macsyma
 python -m unittest -q
 ```
 
-## API
+Basic API usage:
 
 ```python
-from Macsyma import I, I_norm, I_or_none
+from Macsyma import I, I_norm, I_or_none, last_unresolved_terms
 
 print(I("1/(x^2+1)"))        # atan(x)
 print(I("1/sqrt(1-x^2)"))    # asin(x)
+print(I_or_none("ln|x| + x")) # None for unsupported/unparseable input
+print(last_unresolved_terms())
 ```
 
-## Current Capabilities
+The compatibility entrypoint is `Macsyma.py`. The package entrypoint is
+`python -m macsyma`.
 
-- AST-first integration with legacy string rules removed.
-- Exact rational coefficient handling through the normalization path.
-- Polynomial, trigonometric, exponential, substitution, and parts templates.
-- Rational-function integration with linear/quadratic partial fractions.
-- Radical and inverse-trig templates such as `1/sqrt(1-x^2)`.
-- Numeric derivative regression tests for the supported corpus.
+## Example Integrals
 
-More detailed implementation notes live in [macsyma/README.md](macsyma/README.md).
+The integrator currently handles a useful subset of first-year calculus and
+introductory symbolic-integration exercises.
+
+| Input | Output |
+| --- | --- |
+| `3*x^2 + 2*x + 1` | `x^3 + x^2 + x` |
+| `x^-2` | `-(x^-1)` |
+| `1/x` | `ln|x|` |
+| `sin(x)` | `-cos(x)` |
+| `cos(2*x+1)` | `1/2*sin(2*x+1)` |
+| `exp(3*x)` | `1/3*exp(3*x)` |
+| `x*exp(x^2)` | `1/2*exp(x^2)` |
+| `2*x*cos(x^2)` | `sin(x^2)` |
+| `x/(x^2+1)` | `1/2*ln|x^2+1|` |
+| `1/(x^2+1)` | `atan(x)` |
+| `1/(x^2-1)` | `1/2*ln|x-1|-1/2*ln|x+1|` |
+| `1/(x*(x+1)*(x+2))` | `1/2*ln|x|-ln|x+1|+1/2*ln|x+2|` |
+| `1/(x^2+2*x+1)` | `-((x+1)^-1)` |
+| `1/(x^4+2*x^2+1)` | `1/2*x*(x^2+1)^-1+1/2*atan(x)` |
+| `1/sqrt(1-x^2)` | `asin(x)` |
+| `1/sqrt(4-x^2)` | `asin(1/2*x)` |
+| `x/sqrt(x^2+1)` | `sqrt(x^2+1)` |
+| `x/sqrt(1-x^2)` | `-sqrt(1-x^2)` |
+
+## Current Capability Surface
+
+The supported feature set is intentionally conservative. A result should be
+produced because a rule or algebraic path is understood, not because a fragile
+string rewrite happened to fire.
+
+Implemented families include:
+
+- constants, powers, and polynomial sums;
+- exact rational coefficient normalization with `Fraction`;
+- linear trigonometric and exponential forms such as `sin(a*x+b)`,
+  `cos(a*x+b)`, and `exp(a*x+b)`;
+- derivative-factor substitutions such as `u'(x)*f(u(x))`;
+- selected recursive integration-by-parts templates for
+  `x^n*exp(a*x+b)`, `x^n*sin(a*x+b)`, and `x^n*cos(a*x+b)`;
+- trigonometric products and powers through product-to-sum and power-reduction
+  rules;
+- rational functions with linear factors, irreducible quadratic factors, and
+  repeated quadratic factors;
+- expanded rational denominators when they can be recognized and factored over
+  the supported domain;
+- radical and inverse-trig templates such as `1/sqrt(1-x^2)` and
+  `q'(x)/sqrt(q(x))`.
+
+## Architecture
+
+The important architectural shift is that integration is now AST-first. Earlier
+legacy string rules have been removed from the active engine.
+
+The main modules are:
+
+- `Macsyma.py`: compatibility entrypoint for older imports.
+- `macsyma/api.py`: stable public API exports.
+- `macsyma/engine.py`: integration dispatch, shape-based rule selection, and
+  unresolved-term tracking.
+- `macsyma/parser.py`: tokenizer and recursive-descent parser.
+- `macsyma/ast_nodes.py`: AST node definitions and pattern variables.
+- `macsyma/normalize.py`: AST simplification, exact coefficient merging,
+  flattening, and structural equivalence helpers.
+- `macsyma/build.py`: shared AST constructors used by rule outputs.
+- `macsyma/rules_atomic.py`: primary integration rules.
+- `macsyma/rational.py`: polynomial conversion, factorization,
+  partial-fraction solving, and rational integration.
+- `macsyma/polynomial.py`: univariate polynomial algebra over exact rational
+  coefficients.
+- `macsyma/core.py`: remaining shared calculus, matching, rendering, and
+  compatibility helpers.
+- `scripts/measure_rawtext.py`: checks whether supported examples still produce
+  AST-native results.
+- `scripts/iterate_round.ps1`: local iteration pipeline for tests, compile
+  checks, notes, and metrics.
+- `notes/`: dated iteration notes that record major implementation rounds.
+
+## Engine Behavior
+
+The public integration function is:
+
+```python
+I(expr: str) -> str
+```
+
+`I()` returns a symbolic result string. Unsupported terms are passed through
+unchanged so the caller gets a visible expression rather than an exception for
+ordinary unsupported math.
+
+For stricter callers:
+
+```python
+I_or_none(expr: str) -> str | None
+last_integration_complete() -> bool
+last_unresolved_terms() -> tuple[str, ...]
+```
+
+`I_or_none()` returns `None` if any term could not be integrated. The unresolved
+tracking APIs make that failure mode explicit.
+
+## Validation
+
+The current baseline checks are:
+
+```powershell
+python -m unittest -q
+python -m py_compile Macsyma.py macsyma/*.py test_macsyma.py
+python scripts/measure_rawtext.py
+```
+
+Current checked state:
+
+- `45` unit tests pass.
+- The supported corpus has `100` expressions.
+- `RawTextNode-containing: 0`.
+- `AST-native: 100`.
+
+The test suite also includes a numeric derivative harness: supported integrals
+are differentiated numerically at sampled points and compared against the
+original integrand. This has already caught incorrect symbolic outputs during
+earlier rounds, so new rules should be added with numeric validation whenever
+possible.
+
+## Development Record
+
+The detailed implementation history lives in:
+
+- `macsyma/README.md` for architecture and capability notes by round;
+- `notes/YYYY-MM-DD.md` for dated iteration logs;
+- `scripts/iterate_round.ps1` for the repeatable local validation flow.
+
+Important recent milestones:
+
+- v4.0: atomic rule extraction from the old monolithic structure.
+- v4.1: AST-native rule expansion and explicit unresolved signaling.
+- v4.2: de-stringified rule outputs and RawText elimination for supported cases.
+- v4.3: numeric derivative harness and larger rational/trigonometric coverage.
+- v4.4: legacy string integration engine removal.
+- v4.5: radical and inverse-trig expansion, including `asin` templates and
+  expanded quartic-square rational recognition.
+
+## Known Limits
+
+This is still a focused integrator, not a general CAS.
+
+Known gaps include:
+
+- no general-purpose search strategy yet;
+- no full Risch-style integration;
+- no general trigonometric identity search;
+- no broad domain/branch-cut reasoning;
+- limited special-function family coverage;
+- `asinh`/`acosh`-style radical families are not complete yet;
+- output simplification is practical, not canonical in a formal CAS sense;
+- the primary variable is currently `x`.
+
+An unsupported expression should stay visible and be reported through
+`I_or_none()`/`last_unresolved_terms()` rather than being hidden behind an
+incorrect result.
+
+## Roadmap
+
+The planned v5 direction is a strategy engine layered after direct AST rules.
+
+Candidate next steps:
+
+- add `asinh`/`acosh` or equivalent logarithmic radical templates;
+- introduce a bounded strategy layer for rewrite-and-recurse integration;
+- try general `u`-substitution by enumerating inner AST candidates and checking
+  whether `du` divides the remaining factor;
+- add trigonometric rewrite strategies such as odd-power splitting and
+  half-angle transformations;
+- introduce an `Integral` intermediate node or equivalent partial-progress
+  representation;
+- distinguish "no rule matched" from "search budget exhausted";
+- keep a performance guard so the strategy layer cannot explode on the test
+  corpus.
+
+## Repository Status
+
+This repository currently represents the v4.5 AST-first baseline. The active
+engineering goal is to keep the foundation small enough to study while still
+being rigorous enough that new mathematical rules can be added without
+regressing earlier behavior.
