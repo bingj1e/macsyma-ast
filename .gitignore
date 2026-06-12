@@ -1,0 +1,40 @@
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors/IDE
+.vscode/
+.idea/
+.claude/
+macsyma/.claude/
+
+# Node/JS
+node_modules/
+dist/
+build/
+coverage/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Rust
+target/
+
+# Go
+bin/
+
+# Misc
+.env
+.env.*
+.DS_Store
+Macsyma.singlefile.backup*.py
+daily-routine-app/
+screenshot-aligner/
