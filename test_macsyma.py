@@ -3,11 +3,22 @@ import re
 import unittest
 from fractions import Fraction
 
-from Macsyma import I, I_norm, I_or_none
+from Macsyma import (
+    I,
+    I_norm,
+    I_or_none,
+    __version__,
+    explain_integration,
+    last_conditional_branches,
+    last_integration_status,
+    last_real_domain,
+    last_strategy_trace,
+)
 from macsyma import core, engine
 from macsyma.analysis import match, parse_ast, pattern_var
 from macsyma.ast_nodes import RawTextNode, UnaryNode
 from macsyma.engine import last_engine_path, last_integration_complete, last_unresolved_terms
+from macsyma.strategy import BUDGET_EXHAUSTED, StrategyBudget
 
 
 # Every expression here must integrate fully through the AST path; both the
@@ -40,12 +51,20 @@ SUPPORTED_CORPUS = [
     "1/sqrt(1-x^2)", "1/sqrt(4-x^2)", "1/sqrt(1-(2*x+1)^2)",
     "x/sqrt(x^2+1)", "x/sqrt(x^2-1)", "x/sqrt(1-x^2)",
     "1/(x^4+2*x^2+1)", "x/(x^4+2*x^2+1)",
+    # v5 bounded strategy and asinh-radical additions
+    "ln(x)", "atan(x)", "asinh(x)", "(2*x+1)*atan(x^2+x)",
+    "cos(x)*tan(sin(x))", "cos(x)*sqrt(sin(x))", "sin(x)^4*cos(x)^3",
+    "1/sqrt(x^2+1)", "1/sqrt((2*x+1)^2+1)",
+    # v5.2 log-radical and bounded rewrite-and-recurse additions
+    "1/sqrt(x^2-1)", "1/sqrt((2*x+1)^2-1)",
+    "sin(x)^2*cos(x)^2", "sin(2*x+1)^2*cos(2*x+1)^2",
 ]
 
 _EVAL_FUNCS = {
     "sin": math.sin, "cos": math.cos, "tan": math.tan,
     "cot": lambda v: math.cos(v) / math.sin(v),
     "exp": math.exp, "ln": math.log, "atan": math.atan, "asin": math.asin,
+    "asinh": math.asinh, "acosh": math.acosh,
     "abs": abs, "sqrt": math.sqrt,
 }
 
@@ -326,7 +345,6 @@ class MacsymaRegressionTest(unittest.TestCase):
         # irrational roots and non-polynomial numerators stay out of scope
         self.assertEqual(I("1/(x^2-2)"), "1/(x^2-2)")
         self.assertEqual(I("sin(x)/x"), "sin(x)/x")
-        self.assertEqual(I("1/sqrt(x^2+1)"), "1/sqrt(x^2+1)")
 
     def test_exp_trig_cyclic_products(self) -> None:
         self.assertEqual(I("exp(x)*sin(x)"), "1/2*exp(x)*(sin(x)-cos(x))")
@@ -373,6 +391,15 @@ class MacsymaRegressionTest(unittest.TestCase):
             self.assertIsNotNone(out, msg=expr)
             self.assertEqual(core.ast_to_string_mode(out, "compat"), derivative)
 
+    def test_v5_derivative_table(self) -> None:
+        out = core.derive_ast(parse_ast("asinh(x)"))
+        self.assertIsNotNone(out)
+        self.assertEqual(core.ast_to_string_mode(out, "compat"), "1/sqrt(1+x^2)")
+
+        out = core.derive_ast(parse_ast("acosh(x)"))
+        self.assertIsNotNone(out)
+        self.assertEqual(core.ast_to_string_mode(out, "compat"), "1/sqrt(x^2-1)")
+
     def test_round11_radical_inverse_trig_family(self) -> None:
         self.assertEqual(I("1/sqrt(1-x^2)"), "asin(x)")
         self.assertEqual(I("1/sqrt(4-x^2)"), "asin(1/2*x)")
@@ -380,6 +407,91 @@ class MacsymaRegressionTest(unittest.TestCase):
         self.assertEqual(I("x/sqrt(x^2+1)"), "sqrt(x^2+1)")
         self.assertEqual(I("x/sqrt(x^2-1)"), "sqrt(x^2-1)")
         self.assertEqual(I("x/sqrt(1-x^2)"), "-sqrt(1-x^2)")
+
+    def test_v5_asinh_radical_family(self) -> None:
+        self.assertEqual(I("1/sqrt(x^2+1)"), "asinh(x)")
+        self.assertEqual(I("1/sqrt((2*x+1)^2+1)"), "1/2*asinh(2*x+1)")
+
+    def test_v52_real_log_radical_family(self) -> None:
+        # These are valid on every connected real interval where |u| > 1.
+        self.assertEqual(I("1/sqrt(x^2-1)"), "ln|x+sqrt(x^2-1)|")
+        self.assertEqual(
+            I("1/sqrt((2*x+1)^2-1)"),
+            "1/2*ln|2*x+1+sqrt((2*x+1)^2-1)|",
+        )
+        self.assertEqual(last_integration_status(), "complete_direct")
+        self.assertEqual(last_strategy_trace(), ())
+
+    def test_v53_structured_real_domain_and_branches(self) -> None:
+        self.assertEqual(__version__, "5.3.0")
+        report = explain_integration("1/sqrt(x^2-1)")
+        self.assertEqual(report.output_expression, "ln|x+sqrt(x^2-1)|")
+        self.assertTrue(report.complete)
+        self.assertEqual(report.status, "complete_direct")
+        self.assertEqual(report.real_domain.render(), "x < -1 OR x > 1")
+        self.assertEqual(last_real_domain().render(), "x < -1 OR x > 1")
+        self.assertEqual(len(report.conditional_branches), 2)
+        self.assertEqual(len(last_conditional_branches()), 2)
+
+        negative, positive = report.conditional_branches
+        self.assertEqual(negative.condition_text(), "x < -1")
+        self.assertEqual(negative.antiderivative_text(), "-acosh(-x)")
+        self.assertEqual(positive.condition_text(), "x > 1")
+        self.assertEqual(positive.antiderivative_text(), "acosh(x)")
+        for branch in report.conditional_branches:
+            derivative = core.derive_ast(branch.antiderivative)
+            self.assertIsNotNone(derivative)
+            self.assertEqual(core.ast_to_string_mode(derivative, "compat"), "1/sqrt(x^2-1)")
+
+        bounded = explain_integration("1/sqrt(1-x^2)")
+        self.assertEqual(bounded.real_domain.render(), "x > -1 AND x < 1")
+        self.assertEqual(bounded.conditional_branches, ())
+
+        scaled_bounded = explain_integration("1/sqrt(4-x^2)")
+        self.assertEqual(scaled_bounded.real_domain.render(), "x > -2 AND x < 2")
+
+        unrestricted = explain_integration("1/sqrt(x^2+1)")
+        self.assertEqual(unrestricted.real_domain.render(), "all real x")
+
+        affine = explain_integration("1/sqrt((2*x+1)^2-1)")
+        self.assertEqual(affine.real_domain.render(), "x < -1 OR x > 0")
+        for branch in affine.conditional_branches:
+            derivative = core.derive_ast(branch.antiderivative)
+            self.assertIsNotNone(derivative)
+            self.assertEqual(
+                core.ast_to_string_mode(derivative, "compat"),
+                "1/sqrt((2*x+1)^2-1)",
+            )
+
+        intersected = explain_integration("1/sqrt(x^2-1)+1/sqrt(4-x^2)")
+        self.assertEqual(
+            intersected.real_domain.render(),
+            "x < -1 AND x > -2 OR x > 1 AND x < 2",
+        )
+
+        negated = explain_integration("-1/sqrt(x^2-1)")
+        self.assertEqual(
+            tuple(branch.antiderivative_text() for branch in negated.conditional_branches),
+            ("acosh(-x)", "-acosh(x)"),
+        )
+        for branch in negated.conditional_branches:
+            derivative = core.derive_ast(branch.antiderivative)
+            self.assertIsNotNone(derivative)
+            self.assertEqual(
+                core.ast_to_string_mode(derivative, "compat"),
+                "-(1/sqrt(x^2-1))",
+            )
+
+        # Unknown is intentional: v5.3 must not report all-real simply because
+        # this release has not yet implemented log-domain analysis.
+        not_yet_analyzed = explain_integration("ln(x)")
+        self.assertEqual(not_yet_analyzed.real_domain.render(), "real-domain analysis not implemented for this term")
+
+        mixed = explain_integration("1/sqrt(x^2-1)+ln(x)")
+        self.assertEqual(mixed.real_domain.render(), "real-domain analysis not implemented for this term")
+
+        unparsed = explain_integration("ln|x|")
+        self.assertEqual(unparsed.real_domain.render(), "input could not be parsed")
 
     def test_trig_tan_cot_family(self) -> None:
         self.assertEqual(I("tan(x)"), "-ln|cos(x)|")
@@ -395,6 +507,63 @@ class MacsymaRegressionTest(unittest.TestCase):
         self.assertEqual(I("sin(2*x+1)^2"), "1/2*x-1/8*sin(4*x+2)")
         self.assertEqual(I("cos(2*x)^2"), "1/2*x+1/8*sin(4*x)")
         self.assertEqual(I("3*sin(x)^2"), "3*(1/2*x-1/4*sin(2*x))")
+
+    def test_v5_bounded_strategies(self) -> None:
+        self.assertEqual(I("ln(x)"), "x*ln(x)-x")
+        self.assertEqual(last_integration_status(), "complete_strategy")
+        self.assertEqual(last_strategy_trace(), ("general_u_substitution",))
+
+        self.assertEqual(I("atan(x)"), "x*atan(x)-1/2*ln|1+x^2|")
+        self.assertEqual(I("(2*x+1)*atan(x^2+x)"), "(x^2+x)*atan(x^2+x)-1/2*ln|1+(x^2+x)^2|")
+        self.assertEqual(I("cos(x)*tan(sin(x))"), "-ln|cos(sin(x))|")
+        self.assertEqual(I("cos(x)*sqrt(sin(x))"), "2/3*sin(x)*sqrt(sin(x))")
+
+        self.assertEqual(I("sin(x)^4*cos(x)^3"), "1/5*sin(x)^5-1/7*sin(x)^7")
+        self.assertEqual(last_integration_status(), "complete_strategy")
+        self.assertEqual(last_strategy_trace(), ("trig_odd_power_substitution",))
+
+        # Direct rules keep priority and do not spend strategy budget.
+        self.assertEqual(I("sin(x)"), "-cos(x)")
+        self.assertEqual(last_integration_status(), "complete_direct")
+        self.assertEqual(last_strategy_trace(), ())
+
+    def test_v52_even_trig_rewrite_and_recurse(self) -> None:
+        self.assertEqual(I("sin(x)^2*cos(x)^2"), "1/8*x-1/32*sin(4*x)")
+        self.assertEqual(last_integration_status(), "complete_strategy")
+        self.assertEqual(last_strategy_trace(), ("trig_even_power_rewrite",))
+
+        self.assertEqual(
+            I("sin(2*x+1)^2*cos(2*x+1)^2"),
+            "1/8*x-1/64*sin(8*x+4)",
+        )
+        self.assertEqual(last_integration_status(), "complete_strategy")
+        self.assertEqual(last_strategy_trace(), ("trig_even_power_rewrite",))
+
+    def test_v5_budget_and_failure_status(self) -> None:
+        limited = engine.attempt_integrate_term_ast(
+            self._ast("sin(x)^4*cos(x)^3"), StrategyBudget(max_candidates=0)
+        )
+        self.assertIsNone(limited.result)
+        self.assertEqual(limited.status, BUDGET_EXHAUSTED)
+
+        depth_limited = engine.attempt_integrate_term_ast(
+            self._ast("sin(x)^4*cos(x)^3"), StrategyBudget(max_depth=0)
+        )
+        self.assertIsNone(depth_limited.result)
+        self.assertEqual(depth_limited.status, BUDGET_EXHAUSTED)
+
+        # The expansion cap is deterministic: it protects against binomial
+        # growth rather than relying on wall-clock timing.
+        self.assertEqual(I("sin(x)^2*cos(x)^35"), "sin(x)^2*cos(x)^35")
+        self.assertEqual(last_integration_status(), "incomplete_budget_exhausted")
+        self.assertTrue(last_strategy_trace()[-1].endswith("budget_exhausted"))
+
+        self.assertEqual(I("sin(x)^32*cos(x)^2"), "sin(x)^32*cos(x)^2")
+        self.assertEqual(last_integration_status(), "incomplete_budget_exhausted")
+        self.assertEqual(last_strategy_trace(), ("trig_even_power_rewrite:budget_exhausted",))
+
+        self.assertIsNone(I_or_none("sin(x^2)"))
+        self.assertEqual(last_integration_status(), "incomplete_no_rule")
 
     def test_factored_irreducible_quadratic_products(self) -> None:
         self.assertEqual(

@@ -97,8 +97,68 @@ def _reciprocal_sqrt_quadratic_asin(num: Fraction, radicand: ASTNode) -> Optiona
     return build.mul_coeff(num / sqrt_neg_a, CallNode("asin", arg))
 
 
+def _reciprocal_sqrt_quadratic_asinh(num: Fraction, radicand: ASTNode) -> Optional[ASTNode]:
+    """num / sqrt(a*x^2+b*x+c), for a > 0 and positive completed square.
+
+    The exact-square restriction deliberately keeps the v5 template within the
+    project's existing exact-rational rendering model.  ``acosh``-style forms
+    remain out of scope until domain and branch semantics are represented.
+    """
+    poly = core.poly_from_ast(radicand)
+    if poly is None or max(poly.keys(), default=0) != 2:
+        return None
+    a = poly.get(2, Fraction(0))
+    b = poly.get(1, Fraction(0))
+    c = poly.get(0, Fraction(0))
+    if a <= 0:
+        return None
+
+    sqrt_a = _sqrt_fraction_exact(a)
+    completed_square = 4 * a * c - b * b
+    sqrt_completed_square = _sqrt_fraction_exact(completed_square)
+    if (
+        sqrt_a is None
+        or sqrt_completed_square is None
+        or sqrt_a == 0
+        or sqrt_completed_square == 0
+    ):
+        return None
+
+    arg = build.linear_ast((2 * a) / sqrt_completed_square, b / sqrt_completed_square)
+    return build.mul_coeff(num / sqrt_a, CallNode("asinh", arg))
+
+
+def _reciprocal_sqrt_quadratic_log_abs(num: Fraction, radicand: ASTNode) -> Optional[ASTNode]:
+    """Exact real-domain antiderivative for upward ``sqrt(u^2-1)`` forms.
+
+    On either connected real domain where ``|u| > 1``,
+    ``d/dx ln|u + sqrt(u^2-1)| = u' / sqrt(u^2-1)``.  This avoids emitting
+    ``acosh`` without a global branch/domain representation while still giving
+    the mathematically valid real antiderivative on every valid interval.
+    """
+    poly = core.poly_from_ast(radicand)
+    if poly is None or max(poly.keys(), default=0) != 2:
+        return None
+    a = poly.get(2, Fraction(0))
+    b = poly.get(1, Fraction(0))
+    c = poly.get(0, Fraction(0))
+    if a <= 0:
+        return None
+
+    sqrt_a = _sqrt_fraction_exact(a)
+    completed_square = 4 * a * c - b * b
+    sqrt_gap = _sqrt_fraction_exact(-completed_square)
+    if sqrt_a is None or sqrt_gap is None or sqrt_a == 0 or sqrt_gap == 0:
+        return None
+
+    arg = build.linear_ast((2 * a) / sqrt_gap, b / sqrt_gap)
+    inside_root = BinOpNode("-", BinOpNode("^", arg, NumberNode("2")), NumberNode("1"))
+    log_arg = BinOpNode("+", arg, CallNode("sqrt", inside_root))
+    return build.mul_coeff(num / sqrt_a, build.ln_abs(log_arg))
+
+
 def r_radical_template_ast(node: ASTNode) -> Optional[ASTNode]:
-    """Small radical templates: q'/sqrt(q) and reciprocal sqrt of downward quadratics."""
+    """Small radical templates: q'/sqrt(q), asin, asinh, and log radicals."""
     n = core.simplify_ast(node)
     if not isinstance(n, BinOpNode) or n.op != "/":
         return None
@@ -117,7 +177,13 @@ def r_radical_template_ast(node: ASTNode) -> Optional[ASTNode]:
     numerator = core._as_exact_fraction(n.left)
     if numerator is None:
         return None
-    return _reciprocal_sqrt_quadratic_asin(numerator, radicand)
+    asin = _reciprocal_sqrt_quadratic_asin(numerator, radicand)
+    if asin is not None:
+        return asin
+    asinh = _reciprocal_sqrt_quadratic_asinh(numerator, radicand)
+    if asinh is not None:
+        return asinh
+    return _reciprocal_sqrt_quadratic_log_abs(numerator, radicand)
 
 
 def r_const_ast(node: ASTNode) -> Optional[ASTNode]:
@@ -223,7 +289,9 @@ def _integrate_scaled_inner_ast(coeff_factors: Sequence[ASTNode], inner_node: AS
 
     from . import engine
 
-    inner_out = engine.integrate_term_ast(inner_node)
+    # Keep direct-rule recursion inside the direct layer.  Strategy dispatch is
+    # performed once by the outer engine with a shared budget.
+    inner_out = engine.integrate_term_direct_ast(inner_node)
     if inner_out is None:
         return None
     if exact_ok:

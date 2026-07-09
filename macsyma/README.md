@@ -2,7 +2,7 @@
 
 A rule-based symbolic integrator with an AST-first core and a packaged project layout.
 
-Current version: `4.5.0`
+Current version: `5.3.0`
 
 ## Quick Start
 
@@ -157,6 +157,64 @@ status of the most recent call.
 - Numeric derivative coverage now includes radical/inverse-trig forms; RawText
   coverage is 100 supported expressions, all AST-native.
 
+## Round 12 Bounded Strategy Layer (v5.0.0)
+
+- Added `macsyma/strategy.py` and the internal `IntegrationAttempt` result
+  model. Direct AST rules still run first; only then may a strategy return an
+  AST result, `no_rule`, or `budget_exhausted`.
+- Added deterministic `StrategyBudget` limits: four nested strategy dispatches,
+  24 candidate inspections, and 16 generated expansion terms per public
+  expression. This is a reproducible performance guard, not a wall-clock
+  timeout.
+- Added verified general `u`-substitution for selected primitive families,
+  including `ln`, `atan`, `sqrt`, inverse trig, and `asinh`, when the remaining
+  factor is provably a constant multiple of `u'`.
+- Added exact-affine odd-power trig splitting. For example,
+  `sin(x)^4*cos(x)^3 -> 1/5*sin(x)^5-1/7*sin(x)^7`.
+- Added exact `asinh` reciprocal-root templates:
+  `1/sqrt(x^2+1) -> asinh(x)` and
+  `1/sqrt((2*x+1)^2+1) -> 1/2*asinh(2*x+1)`.
+  The `acosh` family remains unsupported until domain/branch behavior is
+  explicit.
+- Added public outcome observability through `last_integration_status()` and
+  `last_strategy_trace()`, which distinguish no-rule from budget exhaustion.
+- Validation now covers 109 supported expressions, all AST-native, with 49
+  unit tests and numeric derivative checks.
+
+## Round 13 Real Log Radicals and Rewrite Recursion (v5.2.0)
+
+- Added an exact reciprocal-root template for real `sqrt(u^2-1)` quadratics.
+  It emits `ln|u+sqrt(u^2-1)|`, which differentiates to the integrand on every
+  connected real interval where `|u| > 1`; no ambiguous symbolic `acosh`
+  branch is claimed.
+- Added `trig_even_power_rewrite`, a bounded rewrite-and-recurse strategy for
+  exact-affine `sin(u)^(2m)*cos(u)^(2n)`. It expands only into the finite
+  polynomial `(1-cos(2u))^m*(1+cos(2u))^n / 2^(m+n)` and returns each basis term
+  to the shared strategy engine.
+- The shared candidate, expansion, and depth budgets now guard both direct
+  strategy matching and recursive rewrite integration. For example,
+  `sin(x)^32*cos(x)^2` visibly reports budget exhaustion rather than attempting
+  an unbounded expansion.
+- Validation now covers 113 supported expressions, all AST-native, with 51
+  unit tests and numeric derivative checks.
+
+## Round 14 Structured Real-Domain Analysis (v5.3.0)
+
+- Added `macsyma/domain.py` with immutable `RealConstraint`, `RealDomain`,
+  `ConditionalAntiderivative`, and `IntegrationExplanation` models.
+- Added `explain_integration(expr)`, `last_real_domain()`, and
+  `last_conditional_branches()`. These expose metadata without changing the
+  compatibility strings returned by `I()` / `I_norm()` / `I_or_none()`.
+- Exact reciprocal-square-root quadratic templates now prove their real domain
+  after normalization: bounded `asin` forms, unrestricted `asinh` forms, and
+  two-interval `sqrt(u^2-1)` forms.
+- For the two-interval family, explanation reports
+  `-acosh(-u)` when `u < -1` and `acosh(u)` when `u > 1`. Their symbolic
+  derivatives are checked against the original integrand.
+- Validation has 52 unit tests; the 113-expression AST-native corpus remains
+  unchanged because this release adds explanation evidence rather than a new
+  integration family.
+
 ## Local Iteration Automation
 
 - Add note entry only:
@@ -168,7 +226,7 @@ Pipeline steps:
 - run `python -m unittest -q` (fail-fast)
 - run `python -m py_compile` over `Macsyma.py`, every `macsyma/*.py`, and `test_macsyma.py` (fail-fast)
 - append UTF-8 iteration note to `notes/YYYY-MM-DD.md`
-- print summary and suggested next version (`4.5.0`)
+- print summary and current version (`5.3.0`)
 - measure AST-native coverage: `python scripts/measure_rawtext.py` (run from repo root)
 
 ## Project Structure
@@ -184,6 +242,8 @@ Pipeline steps:
 - `macsyma/analysis.py`: derivative/matching helper exports
 - `macsyma/rules_atomic.py`: atomic/general rule implementations and rule table ownership
 - `macsyma/rational.py`: rational-function factorization, partial fractions, and integration
+- `macsyma/strategy.py`: bounded strategy dispatch, result status, and budgets
+- `macsyma/domain.py`: structured real-domain and conditional-branch analysis
 - `macsyma/formatting.py`: formatting helpers
 - `macsyma/polynomial.py`: univariate polynomial algebra over `Fraction`
 - `macsyma/types.py`: shared types

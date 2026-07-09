@@ -5,7 +5,7 @@ started as a rule-based calculus script and has been migrated into an AST-first
 integrator with explicit parsing, normalization, rule dispatch, rational-function
 support, and numeric regression checks.
 
-Current version: `4.5.0`
+Current version: `5.3.0`
 
 The near-term direction is to move from "a large set of direct rules" toward a
 two-layer integrator:
@@ -41,16 +41,35 @@ python -m unittest -q
 Basic API usage:
 
 ```python
-from Macsyma import I, I_norm, I_or_none, last_unresolved_terms
+from Macsyma import I, I_norm, I_or_none, explain_integration, last_integration_status, last_strategy_trace, last_unresolved_terms
 
 print(I("1/(x^2+1)"))        # atan(x)
 print(I("1/sqrt(1-x^2)"))    # asin(x)
+print(I("1/sqrt(x^2+1)"))    # asinh(x)
+print(I("sin(x)^4*cos(x)^3")) # 1/5*sin(x)^5-1/7*sin(x)^7
+print(I("sin(x)^2*cos(x)^2")) # 1/8*x-1/32*sin(4*x)
 print(I_or_none("ln|x| + x")) # None for unsupported/unparseable input
+print(last_integration_status())
+print(last_strategy_trace())
 print(last_unresolved_terms())
+
+report = explain_integration("1/sqrt(x^2-1)")
+print(report.real_domain.render())       # x < -1 OR x > 1
+for branch in report.conditional_branches:
+    print(branch.condition_text(), branch.antiderivative_text())
+# x < -1 -acosh(-x)
+# x > 1 acosh(x)
 ```
 
 The compatibility entrypoint is `Macsyma.py`. The package entrypoint is
 `python -m macsyma`.
+
+## Documentation
+
+- [docs/api.md](docs/api.md) — public API reference, input syntax, output conventions.
+- [docs/architecture.md](docs/architecture.md) — pipeline, module map, and the invariants the test suite enforces.
+- [docs/adding-a-rule.md](docs/adding-a-rule.md) — how to add a new integration rule, from matcher to frozen test.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — workflow and ground rules.
 
 ## Example Integrals
 
@@ -75,8 +94,14 @@ introductory symbolic-integration exercises.
 | `1/(x^4+2*x^2+1)` | `1/2*x*(x^2+1)^-1+1/2*atan(x)` |
 | `1/sqrt(1-x^2)` | `asin(x)` |
 | `1/sqrt(4-x^2)` | `asin(1/2*x)` |
+| `1/sqrt(x^2+1)` | `asinh(x)` |
+| `1/sqrt(x^2-1)` | `ln|x+sqrt(x^2-1)|` |
 | `x/sqrt(x^2+1)` | `sqrt(x^2+1)` |
 | `x/sqrt(1-x^2)` | `-sqrt(1-x^2)` |
+| `ln(x)` | `x*ln(x)-x` |
+| `(2*x+1)*atan(x^2+x)` | `(x^2+x)*atan(x^2+x)-1/2*ln|1+(x^2+x)^2|` |
+| `sin(x)^4*cos(x)^3` | `1/5*sin(x)^5-1/7*sin(x)^7` |
+| `sin(x)^2*cos(x)^2` | `1/8*x-1/32*sin(4*x)` |
 
 ## Current Capability Surface
 
@@ -90,7 +115,10 @@ Implemented families include:
 - exact rational coefficient normalization with `Fraction`;
 - linear trigonometric and exponential forms such as `sin(a*x+b)`,
   `cos(a*x+b)`, and `exp(a*x+b)`;
-- derivative-factor substitutions such as `u'(x)*f(u(x))`;
+- direct derivative-factor substitutions such as `u'(x)*f(u(x))`;
+- a bounded strategy layer after direct rules: verified general `u`-substitution
+  for selected primitive families, plus odd-power `sin(u)^m*cos(u)^n`
+  splitting and finite even-power rewrites for exact affine `u`;
 - selected recursive integration-by-parts templates for
   `x^n*exp(a*x+b)`, `x^n*sin(a*x+b)`, and `x^n*cos(a*x+b)`;
 - trigonometric products and powers through product-to-sum and power-reduction
@@ -99,8 +127,10 @@ Implemented families include:
   repeated quadratic factors;
 - expanded rational denominators when they can be recognized and factored over
   the supported domain;
-- radical and inverse-trig templates such as `1/sqrt(1-x^2)` and
-  `q'(x)/sqrt(q(x))`.
+- radical and inverse-trig templates such as `1/sqrt(1-x^2)`,
+  `1/sqrt(x^2+1)`, `1/sqrt(x^2-1)`, and `q'(x)/sqrt(q(x))`.
+- structured real-domain and conditional-branch analysis for exact reciprocal
+  square-root quadratics, without changing the compatibility result string.
 
 ## What Actually Improved Since The Legacy String Stage
 
@@ -132,6 +162,12 @@ Representative additions that were not handled by the legacy string-rule path:
 | inverse-trig radical | `1/sqrt(1-x^2)` | `asin(x)` |
 | scaled inverse-trig radical | `1/sqrt(4-x^2)` | `asin(1/2*x)` |
 | derivative over radical | `x/sqrt(x^2+1)` | `sqrt(x^2+1)` |
+| upward reciprocal radical | `1/sqrt(x^2+1)` | `asinh(x)` |
+| bounded general substitution | `(2*x+1)*atan(x^2+x)` | `(x^2+x)*atan(x^2+x)-1/2*ln|1+(x^2+x)^2|` |
+| bounded odd trig power | `sin(x)^4*cos(x)^3` | `1/5*sin(x)^5-1/7*sin(x)^7` |
+| real log radical | `1/sqrt(x^2-1)` | `ln|x+sqrt(x^2-1)|` |
+| bounded rewrite-and-recurse | `sin(x)^2*cos(x)^2` | `1/8*x-1/32*sin(4*x)` |
+| real branch analysis | `1/sqrt(x^2-1)` | domain: `x < -1 OR x > 1`; branches: `-acosh(-x)` / `acosh(x)` |
 
 There were also quality improvements where the mathematical family already
 existed but the old path used float-flavored string construction:
@@ -166,6 +202,10 @@ The main modules are:
 - `macsyma/rules_atomic.py`: primary integration rules.
 - `macsyma/rational.py`: polynomial conversion, factorization,
   partial-fraction solving, and rational integration.
+- `macsyma/strategy.py`: bounded post-rule strategies, attempt results, and
+  deterministic search/expansion budgets.
+- `macsyma/domain.py`: exact real-domain constraints and conditional
+  antiderivatives for supported radical templates.
 - `macsyma/polynomial.py`: univariate polynomial algebra over exact rational
   coefficients.
 - `macsyma/core.py`: remaining shared calculus, matching, rendering, and
@@ -193,11 +233,21 @@ For stricter callers:
 ```python
 I_or_none(expr: str) -> str | None
 last_integration_complete() -> bool
+last_integration_status() -> str
+last_strategy_trace() -> tuple[str, ...]
 last_unresolved_terms() -> tuple[str, ...]
+last_real_domain() -> RealDomain
+last_conditional_branches() -> tuple[ConditionalAntiderivative, ...]
+explain_integration(expr: str) -> IntegrationExplanation
 ```
 
 `I_or_none()` returns `None` if any term could not be integrated. The unresolved
-tracking APIs make that failure mode explicit.
+tracking APIs make that failure mode explicit. `last_integration_status()`
+distinguishes a normal no-rule result from a bounded search that exhausted its
+candidate or expansion budget; `last_strategy_trace()` reports the strategy
+names involved in the latest call. `explain_integration()` adds separately
+structured real-domain facts and branch antiderivatives when the engine can
+prove them exactly.
 
 ## Validation
 
@@ -211,10 +261,10 @@ python scripts/measure_rawtext.py
 
 Current checked state:
 
-- `45` unit tests pass.
-- The supported corpus has `100` expressions.
+- `52` unit tests pass.
+- The supported corpus has `113` expressions.
 - `RawTextNode-containing: 0`.
-- `AST-native: 100`.
+- `AST-native: 113`.
 
 The test suite also includes a numeric derivative harness: supported integrals
 are differentiated numerically at sampled points and compared against the
@@ -239,6 +289,12 @@ Important recent milestones:
 - v4.4: legacy string integration engine removal.
 - v4.5: radical and inverse-trig expansion, including `asin` templates and
   expanded quartic-square rational recognition.
+- v5.0: bounded, observable AST strategies; verified general substitution,
+  odd-power trig splitting, and exact `asinh` reciprocal-radical templates.
+- v5.2: real-domain logarithmic reciprocal-radical templates and bounded,
+  rewrite-and-recurse support for even trig products.
+- v5.3: structured real-domain constraints and branch-specific `acosh`
+  antiderivatives for exact reciprocal-root quadratics.
 
 ## Known Limits
 
@@ -246,12 +302,13 @@ This is still a focused integrator, not a general CAS.
 
 Known gaps include:
 
-- no general-purpose search strategy yet;
+- no unbounded or general-purpose search strategy;
 - no full Risch-style integration;
 - no general trigonometric identity search;
-- no broad domain/branch-cut reasoning;
+- no broad domain/branch-cut reasoning beyond exact reciprocal-root quadratics;
 - limited special-function family coverage;
-- `asinh`/`acosh`-style radical families are not complete yet;
+- no symbolic `acosh` output or principal-complex branch convention; the exact
+  real `sqrt(u^2-1)` family instead renders an interval-valid log-absolute form;
 - output simplification is practical, not canonical in a formal CAS sense;
 - the primary variable is currently `x`.
 
@@ -261,25 +318,47 @@ incorrect result.
 
 ## Roadmap
 
-The planned v5 direction is a strategy engine layered after direct AST rules.
+v5.3 adds a condition-analysis milestone on top of the bounded strategy layer.
+Direct rules still run
+first; a structured internal `IntegrationAttempt` records direct success,
+strategy success, no-rule, or budget exhaustion without encoding that state in
+strings. Strategies only accept mechanically checked substitutions or rewrites
+and cap candidate enumeration, recursive depth, and expansion size.
 
-Candidate next steps:
+The v5.2 additions are:
 
-- add `asinh`/`acosh` or equivalent logarithmic radical templates;
-- introduce a bounded strategy layer for rewrite-and-recurse integration;
-- try general `u`-substitution by enumerating inner AST candidates and checking
-  whether `du` divides the remaining factor;
-- add trigonometric rewrite strategies such as odd-power splitting and
-  half-angle transformations;
-- introduce an `Integral` intermediate node or equivalent partial-progress
-  representation;
-- distinguish "no rule matched" from "search budget exhausted";
-- keep a performance guard so the strategy layer cannot explode on the test
-  corpus.
+- exact upward `sqrt(u^2-1)` quadratics rendered as
+  `ln|u+sqrt(u^2-1)|`, valid on every real domain component where `|u| > 1`;
+- even-power `sin(u)^(2m)*cos(u)^(2n)` rewritten into a bounded polynomial in
+  `cos(2u)`, then recursively integrated through the same budget.
+
+The v5.3 additions are deliberately scoped to facts the engine can certify:
+
+- `explain_integration()` returns an immutable `IntegrationExplanation`, with
+  DNF-style `RealDomain` constraints and zero or more
+  `ConditionalAntiderivative` values;
+- exact reciprocal-root quadratics classify to `-1 < u < 1`, all real `u`, or
+  `u < -1 OR u > 1` after their existing normalization, then solve exact
+  affine inequalities back to constraints on `x`;
+- the final case exposes `-acosh(-u)` and `acosh(u)` as per-interval branches,
+  while compatibility mode retains `ln|u+sqrt(u^2-1)|`.
+  Other families are marked as an explicit unknown domain until a structural
+  analyzer for that family exists.
+
+The next targets are deliberately narrower than a general CAS:
+
+- extend conditions to logarithms, tangent poles, and radical numerators while
+  retaining exact, auditable proofs;
+- optional user-selected branch conventions for symbolic `acosh` output;
+- limited half-angle rewrites, each with a strict complexity decrease;
+- additional recursive rewrite strategies that spend the same deterministic
+  budget;
+- stronger canonical simplification, while preserving exact `Fraction`
+  arithmetic and frozen compatibility output.
 
 ## Repository Status
 
-This repository currently represents the v4.5 AST-first baseline. The active
+This repository currently represents the v5.3 AST-first baseline. The active
 engineering goal is to keep the foundation small enough to study while still
-being rigorous enough that new mathematical rules can be added without
+being rigorous enough that direct rules and bounded strategies can grow without
 regressing earlier behavior.

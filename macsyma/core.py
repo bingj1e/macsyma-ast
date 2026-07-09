@@ -727,6 +727,21 @@ def derive_ast(node: ASTNode) -> Optional[ASTNode]:
         if n.func == "asin":
             radicand = BinOpNode("-", NumberNode("1"), BinOpNode("^", n.arg, NumberNode("2")))
             return simplify_ast(BinOpNode("/", du, CallNode("sqrt", radicand)))
+        if n.func == "asinh":
+            radicand = BinOpNode("+", NumberNode("1"), BinOpNode("^", n.arg, NumberNode("2")))
+            return simplify_ast(BinOpNode("/", du, CallNode("sqrt", radicand)))
+        if n.func == "acosh":
+            # ``(-u)^2`` equals ``u^2``.  Preserve that fact structurally so
+            # branch reports such as ``-acosh(-x)`` do not depend on renderer
+            # precedence for a unary-minus power.
+            squared_arg = n.arg.operand if isinstance(n.arg, UnaryNode) and n.arg.op == "-" else n.arg
+            radicand = BinOpNode("-", BinOpNode("^", squared_arg, NumberNode("2")), NumberNode("1"))
+            denominator = CallNode("sqrt", radicand)
+            # Keep a leading negative as a UnaryNode.  The normalizer can then
+            # cancel it when differentiating the v5.3 branch ``-acosh(-u)``.
+            if isinstance(du, NumberNode) and du.value.startswith("-"):
+                return simplify_ast(UnaryNode("-", BinOpNode("/", NumberNode(du.value[1:]), denominator)))
+            return simplify_ast(BinOpNode("/", du, denominator))
         return None
     return None
 

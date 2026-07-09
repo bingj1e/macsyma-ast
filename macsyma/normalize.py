@@ -337,6 +337,29 @@ def simplify_ast(node: ASTNode) -> ASTNode:
         exact_order = 0
         exact_ok = True
         for factor in factors:
+            # Preserve a non-numeric denominator as an AST base while moving an
+            # exact numeric numerator into the shared coefficient.  This lets
+            # products such as ``1/2 * (2/sqrt(q))`` normalize to
+            # ``1/sqrt(q)`` instead of leaving a cosmetically different but
+            # mathematically equal derivative.
+            if (
+                isinstance(factor, BinOpNode)
+                and factor.op == "/"
+                and _as_exact_fraction(factor.right) is None
+            ):
+                numerator = _as_exact_fraction(factor.left)
+                if numerator is not None:
+                    exact_coeff *= numerator
+                    bases_inverse = BinOpNode("/", NumberNode("1"), factor.right)
+                    base = simplify_ast(bases_inverse)
+                    key = _ast_to_string(base)
+                    if key not in exact_factor_map:
+                        exact_factor_map[key] = (base, 1, exact_order)
+                        exact_order += 1
+                    else:
+                        prev_base, prev_exp, first_idx = exact_factor_map[key]
+                        exact_factor_map[key] = (prev_base, prev_exp + 1, first_idx)
+                    continue
             exact_num = _as_exact_fraction(factor)
             if exact_num is not None:
                 exact_coeff *= exact_num
