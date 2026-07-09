@@ -41,6 +41,13 @@ CORPUS = [
     "1/sqrt(1-x^2)", "1/sqrt(4-x^2)", "1/sqrt(1-(2*x+1)^2)",
     "x/sqrt(x^2+1)", "x/sqrt(x^2-1)", "x/sqrt(1-x^2)",
     "1/(x^4+2*x^2+1)", "x/(x^4+2*x^2+1)",
+    # v5 bounded strategy and asinh-radical additions
+    "ln(x)", "atan(x)", "asinh(x)", "(2*x+1)*atan(x^2+x)",
+    "cos(x)*tan(sin(x))", "cos(x)*sqrt(sin(x))", "sin(x)^4*cos(x)^3",
+    "1/sqrt(x^2+1)", "1/sqrt((2*x+1)^2+1)",
+    # v5.2 log-radical and bounded rewrite-and-recurse additions
+    "1/sqrt(x^2-1)", "1/sqrt((2*x+1)^2-1)",
+    "sin(x)^2*cos(x)^2", "sin(2*x+1)^2*cos(2*x+1)^2",
 ]
 
 

@@ -6,10 +6,29 @@ from typing import List, Optional, Sequence, Tuple
 
 from . import core
 from . import rules_atomic
+from .domain import (
+    ConditionalAntiderivative,
+    IntegrationExplanation,
+    RealDomain,
+    analyze_real_domain,
+)
+from .strategy import (
+    BUDGET_EXHAUSTED,
+    DIRECT,
+    NO_RULE,
+    STRATEGY,
+    IntegrationAttempt,
+    StrategyBudget,
+    run_strategies,
+)
 
 
 _LAST_ENGINE_PATH = "unparsed"
 _LAST_UNRESOLVED_TERMS: List[str] = []
+_LAST_INTEGRATION_STATUS = "unparsed"
+_LAST_STRATEGY_TRACE: List[str] = []
+_LAST_REAL_DOMAIN = RealDomain.unknown("no integration has been run")
+_LAST_CONDITIONAL_BRANCHES: List[ConditionalAntiderivative] = []
 
 
 def last_engine_path() -> str:
@@ -19,6 +38,46 @@ def last_engine_path() -> str:
 def _set_last_engine_path(path: str) -> None:
     global _LAST_ENGINE_PATH
     _LAST_ENGINE_PATH = path
+
+
+def last_integration_status() -> str:
+    """Outcome of the most recent public integration call.
+
+    Values are ``complete_direct``, ``complete_strategy``,
+    ``incomplete_no_rule``, ``incomplete_budget_exhausted``, and ``unparsed``.
+    """
+    return _LAST_INTEGRATION_STATUS
+
+
+def last_strategy_trace() -> Tuple[str, ...]:
+    """Names of the strategies used (or exhausted) by the latest call."""
+    return tuple(_LAST_STRATEGY_TRACE)
+
+
+def last_real_domain() -> RealDomain:
+    """Proven real-domain requirements for the latest public integration call."""
+    return _LAST_REAL_DOMAIN
+
+
+def last_conditional_branches() -> Tuple[ConditionalAntiderivative, ...]:
+    """Branch-specific real antiderivatives proved for the latest call."""
+    return tuple(_LAST_CONDITIONAL_BRANCHES)
+
+
+def _set_last_integration_status(status: str) -> None:
+    global _LAST_INTEGRATION_STATUS
+    _LAST_INTEGRATION_STATUS = status
+
+
+def _set_real_domain(domain: RealDomain, branches: Sequence[ConditionalAntiderivative]) -> None:
+    global _LAST_REAL_DOMAIN
+    _LAST_REAL_DOMAIN = domain
+    _LAST_CONDITIONAL_BRANCHES.clear()
+    _LAST_CONDITIONAL_BRANCHES.extend(branches)
+
+
+def _set_unknown_real_domain(note: str) -> None:
+    _set_real_domain(RealDomain.unknown(note), ())
 
 
 def last_integration_complete() -> bool:
@@ -90,21 +149,71 @@ def split_add_terms_ast(node: core.ASTNode) -> List[Tuple[int, core.ASTNode]]:
     return [(sign, core.simplify_ast(term)) for sign, term in parts]
 
 
-def integrate_term_ast(node: core.ASTNode):
+def integrate_term_direct_ast(node: core.ASTNode):
     return apply_ast_rules_once(node, _candidate_ast_rules(node))
+
+
+def attempt_integrate_term_ast(node: core.ASTNode, budget: Optional[StrategyBudget] = None) -> IntegrationAttempt:
+    """Try direct rules first, then bounded v5 strategies for one AST term."""
+    direct = integrate_term_direct_ast(node)
+    if direct is not None:
+        return IntegrationAttempt(result=direct, status=DIRECT)
+
+    active_budget = budget if budget is not None else StrategyBudget()
+    strategy = run_strategies(node, active_budget, attempt_integrate_term_ast)
+    if strategy is not None:
+        return strategy
+    if active_budget.exhausted:
+        return IntegrationAttempt(result=None, status=BUDGET_EXHAUSTED, trace=("strategy_budget_exhausted",))
+    return IntegrationAttempt(result=None, status=NO_RULE)
+
+
+def integrate_term_ast(node: core.ASTNode):
+    """Compatibility wrapper returning only a solved AST, if one exists."""
+    return attempt_integrate_term_ast(node).result
 
 
 def integrate_expr_ast(node: core.ASTNode, mode: core.OutputMode = "compat") -> str:
     _LAST_UNRESOLVED_TERMS.clear()
+    _LAST_STRATEGY_TRACE.clear()
     parts = split_add_terms_ast(node)
     integrated_terms: List[Tuple[int, core.ASTNode]] = []
+    statuses: List[str] = []
+    real_domain = RealDomain.all_real()
+    branches: List[ConditionalAntiderivative] = []
+    budget = StrategyBudget()
     for sign, term in parts:
-        out = integrate_term_ast(term)
+        term_domain, term_branches = analyze_real_domain(term)
+        real_domain = real_domain.intersect(term_domain)
+        if sign < 0:
+            term_branches = tuple(
+                ConditionalAntiderivative(
+                    term=core.simplify_ast(core.UnaryNode("-", branch.term)),
+                    conditions=branch.conditions,
+                    antiderivative=core.simplify_ast(core.UnaryNode("-", branch.antiderivative)),
+                )
+                for branch in term_branches
+            )
+        branches.extend(term_branches)
+        attempt = attempt_integrate_term_ast(term, budget)
+        statuses.append(attempt.status)
+        _LAST_STRATEGY_TRACE.extend(attempt.trace)
+        out = attempt.result
         if out is None:
             term_str = core.ast_to_string(core.simplify_ast(term))
             _LAST_UNRESOLVED_TERMS.append(term_str)
             out = core.simplify_ast(term)
         integrated_terms.append((sign, out))
+
+    if BUDGET_EXHAUSTED in statuses:
+        _set_last_integration_status("incomplete_budget_exhausted")
+    elif NO_RULE in statuses:
+        _set_last_integration_status("incomplete_no_rule")
+    elif STRATEGY in statuses:
+        _set_last_integration_status("complete_strategy")
+    else:
+        _set_last_integration_status("complete_direct")
+    _set_real_domain(real_domain, branches)
     return core.format_signed_terms_mode(integrated_terms, mode)
 
 
@@ -113,14 +222,26 @@ def integrate_term(expr: str, mode: core.OutputMode = "compat") -> str:
     tree = core.parse_ast(s)
     if tree is None:
         _LAST_UNRESOLVED_TERMS.clear()
+        _LAST_STRATEGY_TRACE.clear()
         _LAST_UNRESOLVED_TERMS.append(s)
+        _set_last_integration_status("unparsed")
+        _set_unknown_real_domain("input could not be parsed")
         return s
 
-    out = integrate_term_ast(tree)
-    if out is not None:
-        return core.ast_to_string_mode(out, mode)
     _LAST_UNRESOLVED_TERMS.clear()
+    _LAST_STRATEGY_TRACE.clear()
+    attempt = attempt_integrate_term_ast(tree)
+    real_domain, branches = analyze_real_domain(tree)
+    _set_real_domain(real_domain, branches)
+    _LAST_STRATEGY_TRACE.extend(attempt.trace)
+    out = attempt.result
+    if out is not None:
+        _set_last_integration_status("complete_strategy" if attempt.status == STRATEGY else "complete_direct")
+        return core.ast_to_string_mode(out, mode)
     _LAST_UNRESOLVED_TERMS.append(core.ast_to_string(core.simplify_ast(tree)))
+    _set_last_integration_status(
+        "incomplete_budget_exhausted" if attempt.status == BUDGET_EXHAUSTED else "incomplete_no_rule"
+    )
     return core.ast_to_string_mode(core.simplify_ast(tree), mode)
 
 
@@ -129,7 +250,10 @@ def integrate_expr(expr: str, mode: core.OutputMode = "compat") -> str:
     tree = core.parse_ast(s)
     if tree is None:
         _LAST_UNRESOLVED_TERMS.clear()
+        _LAST_STRATEGY_TRACE.clear()
         _LAST_UNRESOLVED_TERMS.append(s)
+        _set_last_integration_status("unparsed")
+        _set_unknown_real_domain("input could not be parsed")
         return s
     return integrate_expr_ast(tree, mode)
 
@@ -140,7 +264,10 @@ def _integrate_with_mode(expr: str, mode: core.OutputMode) -> str:
     if tree is None:
         _set_last_engine_path("unparsed")
         _LAST_UNRESOLVED_TERMS.clear()
+        _LAST_STRATEGY_TRACE.clear()
         _LAST_UNRESOLVED_TERMS.append(normalized)
+        _set_last_integration_status("unparsed")
+        _set_unknown_real_domain("input could not be parsed")
         return normalized
 
     _set_last_engine_path("ast")
@@ -163,15 +290,37 @@ def I_or_none(expr: str) -> Optional[str]:
     return out
 
 
+def explain_integration(expr: str) -> IntegrationExplanation:
+    """Integrate in compatibility mode and return structured v5.3 evidence."""
+    output = I(expr)
+    return IntegrationExplanation(
+        input_expression=expr,
+        output_expression=output,
+        complete=last_integration_complete(),
+        status=last_integration_status(),
+        real_domain=last_real_domain(),
+        conditional_branches=last_conditional_branches(),
+        strategy_trace=last_strategy_trace(),
+        unresolved_terms=last_unresolved_terms(),
+    )
+
+
 __all__ = [
     "I",
     "I_norm",
     "I_or_none",
     "last_integration_complete",
     "last_unresolved_terms",
+    "last_integration_status",
+    "last_strategy_trace",
+    "last_real_domain",
+    "last_conditional_branches",
+    "explain_integration",
     "apply_ast_rules_once",
     "integrate_term",
     "integrate_expr",
+    "integrate_term_direct_ast",
+    "attempt_integrate_term_ast",
     "integrate_term_ast",
     "integrate_expr_ast",
     "split_add_terms_ast",

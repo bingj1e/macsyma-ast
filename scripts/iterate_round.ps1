@@ -73,7 +73,7 @@ try {
     Write-Output "Compile: PASS"
     Write-Output "AST-native coverage: PASS"
     Write-Output "Elapsed: ${seconds}s"
-    Write-Output "Suggested next version: 4.5.0"
+    Write-Output "Current version: 5.3.0"
 }
 finally {
     Pop-Location
