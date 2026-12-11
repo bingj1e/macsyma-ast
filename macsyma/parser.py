@@ -163,13 +163,19 @@ def tokenize(expr: str) -> List[Token]:
     return tokens
 
 
-def parse_ast(expr: str) -> Optional[ASTNode]:
+def parse_raw_ast(expr: str) -> Optional[ASTNode]:
+    """Preserve restrictions that algebraic cancellation could erase."""
     if not expr or "|" in expr:
         return None
     try:
-        return _simplify_ast(_Parser(tokenize(expr)).parse())
+        return _Parser(tokenize(expr)).parse()
     except ParseError:
         return None
+
+
+def parse_ast(expr: str) -> Optional[ASTNode]:
+    tree = parse_raw_ast(expr)
+    return _simplify_ast(tree) if tree is not None else None
 
 
 def ast_to_string(node: ASTNode) -> str:

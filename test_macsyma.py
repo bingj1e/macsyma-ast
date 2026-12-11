@@ -58,6 +58,11 @@ SUPPORTED_CORPUS = [
     # v5.2 log-radical and bounded rewrite-and-recurse additions
     "1/sqrt(x^2-1)", "1/sqrt((2*x+1)^2-1)",
     "sin(x)^2*cos(x)^2", "sin(2*x+1)^2*cos(2*x+1)^2",
+    # v5.4 logarithms, including split roots, a double root and irrational roots
+    "ln(x^2+1)", "ln(x^2-1)", "ln(4-x^2)", "ln((x-1)^2)",
+    "ln(2*x^2+x+3)", "ln(x^2-2)", "ln((x+1/2)^2+1/4)",
+    "3*ln(x^2+1)", "ln(3-2*x)", "ln(x)+1/sqrt(x^2-1)", "tan(x)+cot(2*x)",
+    "ln((-x)^2+1)", "ln(x^2-3*x+2)", "ln(2-x^2)",
 ]
 
 _EVAL_FUNCS = {
@@ -423,7 +428,6 @@ class MacsymaRegressionTest(unittest.TestCase):
         self.assertEqual(last_strategy_trace(), ())
 
     def test_v53_structured_real_domain_and_branches(self) -> None:
-        self.assertEqual(__version__, "5.3.0")
         report = explain_integration("1/sqrt(x^2-1)")
         self.assertEqual(report.output_expression, "ln|x+sqrt(x^2-1)|")
         self.assertTrue(report.complete)
@@ -482,16 +486,108 @@ class MacsymaRegressionTest(unittest.TestCase):
                 "-(1/sqrt(x^2-1))",
             )
 
-        # Unknown is intentional: v5.3 must not report all-real simply because
-        # this release has not yet implemented log-domain analysis.
-        not_yet_analyzed = explain_integration("ln(x)")
-        self.assertEqual(not_yet_analyzed.real_domain.render(), "real-domain analysis not implemented for this term")
-
-        mixed = explain_integration("1/sqrt(x^2-1)+ln(x)")
+        # A term outside the proof scope keeps the combined domain unknown.
+        mixed = explain_integration("1/sqrt(x^2-1)+sqrt(x)")
         self.assertEqual(mixed.real_domain.render(), "real-domain analysis not implemented for this term")
 
         unparsed = explain_integration("ln|x|")
         self.assertEqual(unparsed.real_domain.render(), "input could not be parsed")
+
+    def test_quadratic_log_primitives(self) -> None:
+        self.assertEqual(__version__, "5.4.0")
+        cases = {
+            "ln(x^2+1)": "x*ln(x^2+1)-2*x+2*atan(x)",
+            "ln((x-1)^2)": "(x-1)*ln((x-1)^2)-2*x",
+            "ln(x^2-1)": "x*ln(x^2-1)-2*x+ln|(x+1)/(x-1)|",
+            "ln(4-x^2)": "x*ln(4-x^2)-2*x+2*ln|(x+2)/(x-2)|",
+            "ln(x^2-3*x+2)": "(x-3/2)*ln(x^2-3*x+2)-2*x+1/2*ln|(x-1)/(x-2)|",
+            "ln((x+1/2)^2+1/4)": "(x+1/2)*ln((x+1/2)^2+1/4)-2*x+atan(2*x+1)",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                report = explain_integration(expr)
+                self.assertEqual(report.output_expression, expected)
+                self.assertEqual(report.status, "complete_direct")
+                self.assertEqual(report.strategy_trace, ())
+                self.assertEqual(report.unresolved_terms, ())
+        self.assertEqual(I_norm("ln(x^2-1)"), "x*ln(x^2-1)-2*x+ln(abs((x+1)/(x-1)))")
+
+    def test_log_positivity(self) -> None:
+        cases = {
+            "ln(x)": "x > 0",
+            "ln(3-2*x)": "x < 3/2",
+            "ln(x/3-1/5)": "x > 3/5",
+            "ln(0)": "no real domain",
+            "ln(2)": "all real x",
+            "ln(2*x^2+x+3)": "all real x",
+            "ln((x-1)^2)": "x < 1 OR x > 1",
+            "ln(4-x^2)": "x > -2 AND x < 2",
+            "x*ln(x^2-1)": "x < -1 OR x > 1",
+            "ln(x^2-2)": "x^2-2 > 0",
+            "ln(-(x-1)^2)": "no real domain",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                domain = explain_integration(expr).real_domain
+                self.assertTrue(domain.complete)
+                self.assertEqual(domain.render(), expected)
+        I_norm("ln(x/3-1/5)")
+        self.assertEqual(last_real_domain().alternatives[0][0].bound, Fraction(3, 5))
+        self.assertIsNone(I_or_none("ln(-x^2-1)"))
+        self.assertEqual(last_real_domain().render(), "no real domain")
+
+    def test_periodic_pole_conditions(self) -> None:
+        cases = {
+            "tan(x)": "cos(x) != 0",
+            "3*cot(2*x-1)": "sin(2*x-1) != 0",
+            "tan(x/3+1/4)^2": "cos(1/3*x+1/4) != 0",
+            "tan(x)+tan(x)^3": "cos(x) != 0",
+            "tan(x)+cot(2*x)": "cos(x) != 0 AND sin(2*x) != 0",
+            "tan(0)": "all real x",
+            "cot(0)": "no real domain",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(explain_integration(expr).real_domain.render(), expected)
+        pole = explain_integration("cot(x)").real_domain.alternatives[0][0]
+        self.assertEqual(pole.subject, CallNode("sin", SymbolNode("x")))
+        self.assertEqual((pole.relation, pole.bound), ("!=", Fraction(0)))
+
+    def test_intersect_log_radical_and_pole_conditions(self) -> None:
+        cases = {
+            "ln(x)+1/sqrt(x^2-1)": "x > 1",
+            "ln(x)+ln(-x)": "no real domain",
+            "ln(x-1)+ln(3-x)+x^2": "x > 1 AND x < 3",
+            "ln(x)+tan(x)": "x > 0 AND cos(x) != 0",
+            "ln(x^2-1)+cot(x)": "x < -1 AND sin(x) != 0 OR x > 1 AND sin(x) != 0",
+            "x/sqrt(1-x^2)": "x > -1 AND x < 1",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(explain_integration(expr).real_domain.render(), expected)
+
+    def test_domain_precedes_cancellation(self) -> None:
+        for integrate in (I, I_norm, I_or_none):
+            self.assertEqual(integrate("ln(x)-ln(x)"), "0")
+            self.assertEqual(last_real_domain().render(), "x > 0")
+            self.assertEqual(integrate("0*tan(x)"), "0")
+            self.assertEqual(last_real_domain().render(), "cos(x) != 0")
+        self.assertEqual(I("∫ln(x**2+1) dx"), I("ln(x^2+1)"))
+        self.assertEqual(last_real_domain().render(), "all real x")
+
+    def test_negative_power_base_round_trip(self) -> None:
+        expr = "ln((-x)^2+1)"
+        self.assertEqual(core.N(expr), expr)
+        self.assertEqual(I(expr), "x*ln((-x)^2+1)-2*x+2*atan(x)")
+        self.assertEqual(last_real_domain().render(), "all real x")
+
+    def test_unsupported_domain_stays_unknown(self) -> None:
+        for expr in ("ln(1/x)", "ln(1+0/x)", "ln(x^3+1)", "tan(1/x)", "ln(x)+sqrt(x)"):
+            with self.subTest(expr=expr):
+                self.assertFalse(explain_integration(expr).real_domain.complete)
+        self.assertIsNone(I_or_none("ln(x^3+1)"))
+        self.assertEqual(last_unresolved_terms(), ("ln(x^3+1)",))
+        self.assertIsNone(core.quadratic_or_lower(self._ast("(x+1)^1000000")))
 
     def test_trig_tan_cot_family(self) -> None:
         self.assertEqual(I("tan(x)"), "-ln|cos(x)|")

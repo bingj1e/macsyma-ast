@@ -432,6 +432,44 @@ def _linear_call_match(node: ASTNode, func: str) -> Optional[tuple]:
     return _linear_parts(n.arg)
 
 
+def r_ln_quadratic_ast(node: ASTNode) -> Optional[ASTNode]:
+    """Integrate ln(q) on q > 0 by completing the square and using parts."""
+    if not isinstance(node, CallNode) or node.func != "ln":
+        return None
+    poly = core.quadratic_or_lower(node.arg)
+    if not poly or 2 not in poly:
+        return None
+
+    # q = a*(t^2 + h), t = x + offset. Differentiating t*ln(q) - 2*x
+    # leaves a correction of 2*h/(t^2 + h) to integrate.
+    a = poly[2]
+    offset = poly.get(1, Fraction(0)) / (2 * a)
+    h = poly.get(0, Fraction(0)) / a - offset**2
+    if a < 0 and h >= 0:
+        return None  # q is never positive.
+    t = build.linear_ast(Fraction(1), offset)
+    terms = [BinOpNode("*", t, node), build.mul_coeff(Fraction(-2), SymbolNode("x"))]
+    if h == 0:
+        return build.sum_terms(terms)
+
+    exact = _sqrt_fraction_exact(abs(h))
+    root = (
+        build.fraction_to_ast(exact) if exact is not None
+        else CallNode("sqrt", build.fraction_to_ast(abs(h)))
+    )
+    if h > 0:
+        if exact is not None:
+            argument = build.linear_ast(1 / exact, offset / exact)
+            correction = build.mul_coeff(2 * exact, CallNode("atan", argument))
+        else:
+            angle = CallNode("atan", BinOpNode("/", t, root))
+            correction = build.mul_coeff(Fraction(2), BinOpNode("*", root, angle))
+    else:
+        ratio = BinOpNode("/", BinOpNode("+", t, root), BinOpNode("-", t, root))
+        correction = build.mul_node(root, build.ln_abs(core.simplify_ast(ratio)))
+    return build.sum_terms([*terms, correction])
+
+
 def r_exp_linear_ast(node: ASTNode) -> Optional[ASTNode]:
     matched = _linear_call_match(node, "exp")
     if matched is None:
@@ -712,6 +750,7 @@ AST_RULES_PRIMARY: Sequence[RuleAstNode] = (
     r_trig_product_ast,
     r_parts_x_pow_call_ast,
     r_rational_partial_fraction_ast,
+    r_ln_quadratic_ast,
     r_exp_linear_ast,
     r_sin_linear_ast,
     r_cos_linear_ast,
@@ -732,6 +771,7 @@ __all__ = [
     "r_derivative_factor_ast",
     "r_radical_template_ast",
     "r_rational_partial_fraction_ast",
+    "r_ln_quadratic_ast",
     "r_const_ast",
     "r_exp_linear_ast",
     "r_sin_linear_ast",

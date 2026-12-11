@@ -48,6 +48,11 @@ CORPUS = [
     # v5.2 log-radical and bounded rewrite-and-recurse additions
     "1/sqrt(x^2-1)", "1/sqrt((2*x+1)^2-1)",
     "sin(x)^2*cos(x)^2", "sin(2*x+1)^2*cos(2*x+1)^2",
+    # v5.4 logarithms and real-domain intersections
+    "ln(x^2+1)", "ln(x^2-1)", "ln(4-x^2)", "ln((x-1)^2)",
+    "ln(2*x^2+x+3)", "ln(x^2-2)", "ln((x+1/2)^2+1/4)",
+    "3*ln(x^2+1)", "ln(3-2*x)", "ln(x)+1/sqrt(x^2-1)", "tan(x)+cot(2*x)",
+    "ln((-x)^2+1)", "ln(x^2-3*x+2)", "ln(2-x^2)",
 ]
 
 

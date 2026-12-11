@@ -93,14 +93,33 @@ budget was exhausted. The v5.2 strategies are `general_u_substitution`,
 
 The exact real-domain requirements proved for the most recent public call.
 `RealDomain` stores alternatives in disjunctive normal form and renders them
-with `.render()`. v5.3 initially analyzes the reciprocal-square-root quadratic
-families already recognized by the radical rules. A term outside that proof
-scope returns an explicit unknown-domain note, never an implied all-real claim.
+with `.render()`. For constant, affine and quadratic polynomials `q`, both
+`ln(q)` and a denominator `sqrt(q)` require `q > 0`. Rational endpoints appear
+as open intervals. Irrational endpoints retain the polynomial inequality.
+For `tan(q)` and `cot(q)`, a `!=` constraint excludes all poles in one expression.
+
+```python
+>>> explain_integration("ln(3-2*x)").real_domain.render()
+'x < 3/2'
+>>> explain_integration("ln(x^2-2)").real_domain.render()
+'x^2-2 > 0'
+>>> explain_integration("ln(x)+1/sqrt(x^2-1)").real_domain.render()
+'x > 1'
+>>> explain_integration("tan(x)+cot(2*x)").real_domain.render()
+'cos(x) != 0 AND sin(2*x) != 0'
+```
+
+Check `report.real_domain.complete` separately from `report.complete`. The
+first indicates whether the domain is known. The second records whether
+integration succeeded. For example, `ln(-x^2-1)` has a proven empty domain
+and no real primitive. An unproved domain has `complete=False` and a note.
+The domain describes the input even if simplification cancels a term.
 
 ### `last_conditional_branches() -> tuple[ConditionalAntiderivative, ...]`
 
-Branch-specific real antiderivatives proved for the most recent call. Each
-branch has a `condition_text()` and `antiderivative_text()` method.
+Branch-specific real antiderivatives proved for individual terms of the most
+recent call. Each branch has a `condition_text()` and `antiderivative_text()`
+method. Use the report's `real_domain` for restrictions on the whole sum.
 
 ### `explain_integration(expr: str) -> IntegrationExplanation`
 
@@ -134,7 +153,7 @@ The terms the most recent call could not integrate, as canonical strings.
 
 ### `__version__`
 
-The package version string (e.g. `"5.3.0"`).
+The package version string (e.g. `"5.4.0"`).
 
 ## Input syntax
 

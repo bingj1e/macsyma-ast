@@ -2,7 +2,7 @@
 
 A rule-based symbolic integrator with an AST-first core and a packaged project layout.
 
-Current version: `5.3.0`
+Current version: `5.4.0`
 
 ## Quick Start
 
@@ -215,6 +215,16 @@ status of the most recent call.
   unchanged because this release adds explanation evidence rather than a new
   integration family.
 
+## Round 15 Quadratic Logarithms and Real Domains (v5.4.0)
+
+- Integrate `ln(a*x^2+b*x+c)` by completing the square. The correction uses
+  an arctangent, an absolute logarithm, or vanishes for a repeated root.
+- Track positivity and periodic pole exclusions on the original expression.
+  Cancellation preserves the domain of every supported input term.
+- Keep parentheses around negative bases when rendering powers.
+- All 59 tests pass. The structural coverage script reports 127 AST-native
+  expressions and no raw text.
+
 ## Local Iteration Automation
 
 - Add note entry only:
@@ -226,7 +236,7 @@ Pipeline steps:
 - run `python -m unittest -q` (fail-fast)
 - run `python -m py_compile` over `Macsyma.py`, every `macsyma/*.py`, and `test_macsyma.py` (fail-fast)
 - append UTF-8 iteration note to `notes/YYYY-MM-DD.md`
-- print summary and current version (`5.3.0`)
+- print summary and current version (`5.4.0`)
 - measure AST-native coverage: `python scripts/measure_rawtext.py` (run from repo root)
 
 ## Project Structure
