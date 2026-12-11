@@ -8,13 +8,14 @@ strings exist only at the input and output boundaries.
 
 ```
 input string
-  │  N()                      surface normalization (implicit '*', dx suffix, …)
+  │  _prepare_input()         strip integral notation and normalize '**'
   ▼
-parse_ast()                   tokenizer + recursive-descent parser   [parser.py]
+parse_raw_ast()               tokenizer + recursive-descent parser   [parser.py]
+  │  real_domain_for()        prove constraints on the source tree   [domain.py]
   │  simplify_ast()           normalization, exact coefficient merge [normalize.py]
   ▼
 split_add_terms_ast()         split into signed top-level terms      [engine.py]
-  │  per term
+  │  conditional_branches_for()  branch primitives for each term     [domain.py]
   ▼
 _candidate_ast_rules()        shape-based rule candidate selection   [engine.py]
   │  first rule that returns a node wins
@@ -24,9 +25,6 @@ rule(node) -> ASTNode | None  match + construct result               [rules_atom
   ▼
 strategy(node, budget)        bounded fallback after direct rules     [strategy.py]
   │  solved / no_rule / budget_exhausted
-  ▼
-analyze_real_domain()         exact conditions and branches           [domain.py]
-  │  report metadata; no change to compatibility string
   ▼
 format_signed_terms_mode()    render compat or norm output           [core.py]
 ```
@@ -40,7 +38,7 @@ recorded in the unresolved-terms state (`last_unresolved_terms()`).
 | --- | --- |
 | `macsyma/engine.py` | public API, term splitting, direct dispatch, attempt/status tracking |
 | `macsyma/strategy.py` | `IntegrationAttempt`, deterministic budgets, and post-rule strategies |
-| `macsyma/domain.py` | `RealDomain`, conditional antiderivatives, and exact radical-domain analysis |
+| `macsyma/domain.py` | `RealDomain`, positivity, trigonometric poles and conditional antiderivatives |
 | `macsyma/parser.py` | tokenizer, recursive-descent parser, surface normalization entry |
 | `macsyma/ast_nodes.py` | immutable AST dataclasses (`NumberNode`, `BinOpNode`, `CallNode`, …), pattern variables |
 | `macsyma/normalize.py` | `simplify_ast`, exact `Fraction` coefficient merging, multiplicative flattening, `ast_equiv` |
@@ -62,6 +60,7 @@ ordered candidate tuple instead of scanning every rule:
 - `a * b` → derivative-factor, exp×trig, trig product-to-sum, integration by
   parts, coefficient extraction (`c*f`)
 - `f(arg)` → the per-function linear rule (`exp`, `sin`, `cos`, `tan`, `cot`)
+- `ln(q)` → integration by parts for quadratic `q`
 - numbers → constant rule
 - anything else → the full `AST_RULES_PRIMARY` table
 
@@ -98,15 +97,39 @@ candidates, and 16 generated expansion terms per public expression. It is
 deterministic—never a wall-clock timeout—so tests can prove both normal failure
 and budget exhaustion.
 
-## Structured real-domain analysis (v5.3)
+## Quadratic logarithms
 
-The default `I()` string remains backward compatible. After every public call,
-the engine also analyzes each parsed term for domain facts it can prove exactly.
+Write `q = a*(t^2+h)` with `t = x+b/(2*a)` and `h = c/a-(b/(2*a))^2`.
+On `q > 0`, the derivative of `t*ln(q)-2*x` is `ln(q)-2*h/(t^2+h)`.
+The remaining integral has three cases. Set `s = sqrt(abs(h))`.
+
+| Condition | Correction |
+| --- | --- |
+| `h > 0` | `2*s*atan(t/s)` |
+| `h = 0` | `0` |
+| `h < 0` | `s*ln(abs((t+s)/(t-s)))` |
+
+The rule declines quadratics that are never positive. It builds an exact
+`sqrt` node when `s` is irrational. The degree check runs before polynomial
+expansion so a large power cannot trigger an unbounded expansion here.
+
+## Structured real-domain analysis
+
+The public integration functions parse the input once. Domain analysis reads
+the source tree before simplification so that a cancellation such as
+`ln(x)-ln(x)` retains the restriction `x > 0`. The normalized terms drive
+integration and branch construction.
 `RealDomain` stores a finite OR-of-AND constraint form; `IntegrationExplanation`
 returns that domain together with status, trace, unresolved terms, and optional
 `ConditionalAntiderivative` branches.
 
-Initial coverage is intentionally narrow: exact reciprocal-square-root
+The positivity check for `ln(q)` and denominators `sqrt(q)` solves constant,
+affine and quadratic inequalities over rational coefficients. If roots are
+irrational, it preserves `q > 0` as an AST constraint. Tangent and cotangent
+contribute `cos(q) != 0` and `sin(q) != 0`. These periodic constraints are
+deduplicated independently of lower and upper bounds.
+
+Supported reciprocal-square-root
 quadratics normalize to a variable `u` and classify as `-1 < u < 1`, all real
 `u`, or `u < -1 OR u > 1`. For the last case, the compatibility result remains
 `ln|u+sqrt(u^2-1)|`, while the explanation provides `-acosh(-u)` and `acosh(u)`

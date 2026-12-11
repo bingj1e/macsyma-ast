@@ -225,11 +225,17 @@ def _node_prec(node: ASTNode) -> int:
 
 
 def _render_child(parent_op: str, child: ASTNode, *, is_right: bool) -> str:
-    out = ast_to_string(child)
+    return _wrap_child(parent_op, child, ast_to_string(child), is_right=is_right)
+
+
+def _wrap_child(parent_op: str, child: ASTNode, out: str, *, is_right: bool) -> str:
     cp = _node_prec(child)
     pp = 1 if parent_op in {"+", "-"} else 2 if parent_op in {"*", "/"} else 3
 
     need = cp < pp
+    # Unary minus binds less tightly than exponentiation in the parser.
+    if parent_op == "^" and not is_right and isinstance(child, (UnaryNode, NumberNode)):
+        need = out.startswith("-")
     if isinstance(child, BinOpNode):
         if parent_op == "-" and is_right and child.op in {"+", "-"}:
             need = True
@@ -295,21 +301,7 @@ def _is_ln_abs(node: ASTNode) -> Optional[ASTNode]:
 
 
 def _render_child_mode(parent_op: str, child: ASTNode, *, is_right: bool, mode: OutputMode) -> str:
-    out = ast_to_string_mode(child, mode)
-    cp = _node_prec(child)
-    pp = 1 if parent_op in {"+", "-"} else 2 if parent_op in {"*", "/"} else 3
-
-    need = cp < pp
-    if isinstance(child, BinOpNode):
-        if parent_op == "-" and is_right and child.op in {"+", "-"}:
-            need = True
-        if parent_op == "/" and is_right and child.op in {"+", "-", "*", "/"}:
-            need = True
-        if parent_op == "^" and not is_right and child.op == "^":
-            need = True
-        if parent_op == "^" and is_right and child.op in {"+", "-", "*", "/"}:
-            need = True
-    return f"({out})" if need else out
+    return _wrap_child(parent_op, child, ast_to_string_mode(child, mode), is_right=is_right)
 
 
 def _strip_unary_minus(node: ASTNode) -> Optional[ASTNode]:
@@ -490,7 +482,15 @@ def _poly_term_ast(coeff: Fraction, degree: int) -> ASTNode:
 
 
 def poly_from_ast(node: ASTNode) -> Optional[Poly]:
-    n = simplify_ast(node)
+    return _poly_from_ast(simplify_ast(node), max_degree=None)
+
+
+def quadratic_or_lower(node: ASTNode) -> Optional[Poly]:
+    """Read a polynomial of degree at most two without erasing domain holes."""
+    return _poly_from_ast(node, max_degree=2)
+
+
+def _poly_from_ast(n: ASTNode, max_degree: Optional[int]) -> Optional[Poly]:
     if isinstance(n, NumberNode):
         return poly_normalize({0: _fraction_from_number_token(n.value)})
     if isinstance(n, SymbolNode):
@@ -500,7 +500,7 @@ def poly_from_ast(node: ASTNode) -> Optional[Poly]:
     if isinstance(n, RawTextNode):
         return None
     if isinstance(n, UnaryNode):
-        inner = poly_from_ast(n.operand)
+        inner = _poly_from_ast(n.operand, max_degree)
         if inner is None:
             return None
         if n.op == "+":
@@ -509,23 +509,19 @@ def poly_from_ast(node: ASTNode) -> Optional[Poly]:
             return {deg: -coeff for deg, coeff in inner.items()}
         return None
     if isinstance(n, BinOpNode):
-        left = poly_from_ast(n.left)
-        right = poly_from_ast(n.right)
+        left = _poly_from_ast(n.left, max_degree)
+        right = _poly_from_ast(n.right, max_degree)
+        if left is None or right is None:
+            return None
         if n.op == "+":
-            if left is None or right is None:
-                return None
             return poly_add(left, right)
         if n.op == "-":
-            if left is None or right is None:
-                return None
             return poly_sub(left, right)
         if n.op == "*":
-            if left is None or right is None:
+            if max_degree is not None and poly_degree(left) + poly_degree(right) > max_degree:
                 return None
             return poly_mul(left, right)
         if n.op == "/":
-            if left is None or right is None:
-                return None
             if poly_degree(right) != 0:
                 return None
             c = right.get(0, Fraction(0))
@@ -533,8 +529,6 @@ def poly_from_ast(node: ASTNode) -> Optional[Poly]:
                 return None
             return {deg: coeff / c for deg, coeff in left.items()}
         if n.op == "^":
-            if left is None or right is None:
-                return None
             if poly_degree(right) != 0:
                 return None
             exp = right.get(0, Fraction(0))
@@ -542,6 +536,9 @@ def poly_from_ast(node: ASTNode) -> Optional[Poly]:
                 return None
             k = int(exp)
             if k < 0:
+                return None
+            # Reject a large power before expanding even a constant base.
+            if max_degree is not None and k * max(1, poly_degree(left)) > max_degree:
                 return None
             return poly_pow(left, k)
     return None
@@ -1275,8 +1272,12 @@ def _strip_integral_notation(expr: str) -> str:
     return s
 
 
+def _prepare_input(s: str) -> str:
+    return _strip_integral_notation(s).replace("**", "^")
+
+
 def N(s: str) -> str:
-    raw = _strip_integral_notation(s).replace("**", "^")
+    raw = _prepare_input(s)
     tree = parse_ast(raw)
     return ast_to_string(tree) if tree is not None else raw
 

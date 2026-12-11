@@ -5,10 +5,9 @@ started as a rule-based calculus script and has been migrated into an AST-first
 integrator with explicit parsing, normalization, rule dispatch, rational-function
 support, and numeric regression checks.
 
-Current version: `5.3.0`
+Current version: `5.4.0`
 
-The near-term direction is to move from "a large set of direct rules" toward a
-two-layer integrator:
+The integrator works in two layers.
 
 1. deterministic AST rules for known mathematical templates;
 2. a bounded strategy layer that can try rewrites, substitutions, and recursive
@@ -44,6 +43,7 @@ Basic API usage:
 from Macsyma import I, I_norm, I_or_none, explain_integration, last_integration_status, last_strategy_trace, last_unresolved_terms
 
 print(I("1/(x^2+1)"))        # atan(x)
+print(I("ln(x^2+1)"))        # x*ln(x^2+1)-2*x+2*atan(x)
 print(I("1/sqrt(1-x^2)"))    # asin(x)
 print(I("1/sqrt(x^2+1)"))    # asinh(x)
 print(I("sin(x)^4*cos(x)^3")) # 1/5*sin(x)^5-1/7*sin(x)^7
@@ -59,6 +59,9 @@ for branch in report.conditional_branches:
     print(branch.condition_text(), branch.antiderivative_text())
 # x < -1 -acosh(-x)
 # x > 1 acosh(x)
+
+print(explain_integration("ln(x)+1/sqrt(x^2-1)").real_domain.render())  # x > 1
+print(explain_integration("tan(2*x+1)").real_domain.render())  # cos(2*x+1) != 0
 ```
 
 The compatibility entrypoint is `Macsyma.py`. The package entrypoint is
@@ -99,6 +102,8 @@ introductory symbolic-integration exercises.
 | `x/sqrt(x^2+1)` | `sqrt(x^2+1)` |
 | `x/sqrt(1-x^2)` | `-sqrt(1-x^2)` |
 | `ln(x)` | `x*ln(x)-x` |
+| `ln(x^2+1)` | `x*ln(x^2+1)-2*x+2*atan(x)` |
+| `ln(x^2-1)` | `x*ln(x^2-1)-2*x+ln\|(x+1)/(x-1)\|` |
 | `(2*x+1)*atan(x^2+x)` | `(x^2+x)*atan(x^2+x)-1/2*ln|1+(x^2+x)^2|` |
 | `sin(x)^4*cos(x)^3` | `1/5*sin(x)^5-1/7*sin(x)^7` |
 | `sin(x)^2*cos(x)^2` | `1/8*x-1/32*sin(4*x)` |
@@ -129,8 +134,9 @@ Implemented families include:
   the supported domain;
 - radical and inverse-trig templates such as `1/sqrt(1-x^2)`,
   `1/sqrt(x^2+1)`, `1/sqrt(x^2-1)`, and `q'(x)/sqrt(q(x))`.
-- structured real-domain and conditional-branch analysis for exact reciprocal
-  square-root quadratics, without changing the compatibility result string.
+- logarithms of quadratic polynomials on intervals where the argument is positive.
+- structured real domains for logarithms, reciprocal square roots and
+  tangent or cotangent poles, with conditional branches for selected radicals.
 
 ## What Actually Improved Since The Legacy String Stage
 
@@ -205,7 +211,7 @@ The main modules are:
 - `macsyma/strategy.py`: bounded post-rule strategies, attempt results, and
   deterministic search/expansion budgets.
 - `macsyma/domain.py`: exact real-domain constraints and conditional
-  antiderivatives for supported radical templates.
+  antiderivatives for supported expressions.
 - `macsyma/polynomial.py`: univariate polynomial algebra over exact rational
   coefficients.
 - `macsyma/core.py`: remaining shared calculus, matching, rendering, and
@@ -261,10 +267,9 @@ python scripts/measure_rawtext.py
 
 Current checked state:
 
-- `52` unit tests pass.
-- The supported corpus has `113` expressions.
-- `RawTextNode-containing: 0`.
-- `AST-native: 113`.
+- All 59 unit tests pass, including numeric derivative checks on 118 inputs.
+- The structural coverage script checks 127 expressions. All 127 yield
+  AST-native results and none contain a `RawTextNode`.
 
 The test suite also includes a numeric derivative harness: supported integrals
 are differentiated numerically at sampled points and compared against the
@@ -295,6 +300,8 @@ Important recent milestones:
   rewrite-and-recurse support for even trig products.
 - v5.3: structured real-domain constraints and branch-specific `acosh`
   antiderivatives for exact reciprocal-root quadratics.
+- v5.4 integrates quadratic logarithms and tracks logarithm domains and
+  trigonometric poles before algebraic cancellation.
 
 ## Known Limits
 
@@ -305,7 +312,7 @@ Known gaps include:
 - no unbounded or general-purpose search strategy;
 - no full Risch-style integration;
 - no general trigonometric identity search;
-- no broad domain/branch-cut reasoning beyond exact reciprocal-root quadratics;
+- domain analysis covers selected real expressions and excludes complex branch cuts.
 - limited special-function family coverage;
 - no symbolic `acosh` output or principal-complex branch convention; the exact
   real `sqrt(u^2-1)` family instead renders an interval-valid log-absolute form;
@@ -318,9 +325,7 @@ incorrect result.
 
 ## Roadmap
 
-v5.3 adds a condition-analysis milestone on top of the bounded strategy layer.
-Direct rules still run
-first; a structured internal `IntegrationAttempt` records direct success,
+Direct rules run first. A structured internal `IntegrationAttempt` records direct success,
 strategy success, no-rule, or budget exhaustion without encoding that state in
 strings. Strategies only accept mechanically checked substitutions or rewrites
 and cap candidate enumeration, recursive depth, and expansion size.
@@ -342,13 +347,16 @@ The v5.3 additions are deliberately scoped to facts the engine can certify:
   affine inequalities back to constraints on `x`;
 - the final case exposes `-acosh(-u)` and `acosh(u)` as per-interval branches,
   while compatibility mode retains `ln|u+sqrt(u^2-1)|`.
-  Other families are marked as an explicit unknown domain until a structural
-  analyzer for that family exists.
+
+In v5.4, the engine integrates `ln(q)` by completing the square for quadratic
+`q`. It solves `q > 0` with rational endpoints when possible and keeps the
+exact inequality otherwise. A tangent or cotangent contributes a nonzero
+denominator condition. Domain checks run on the original input, so
+`ln(x)-ln(x)` still requires `x > 0` after integration returns `0`.
 
 The next targets are deliberately narrower than a general CAS:
 
-- extend conditions to logarithms, tangent poles, and radical numerators while
-  retaining exact, auditable proofs;
+- extend exact conditions to radical numerators and rational denominators.
 - optional user-selected branch conventions for symbolic `acosh` output;
 - limited half-angle rewrites, each with a strict complexity decrease;
 - additional recursive rewrite strategies that spend the same deterministic
@@ -358,7 +366,7 @@ The next targets are deliberately narrower than a general CAS:
 
 ## Repository Status
 
-This repository currently represents the v5.3 AST-first baseline. The active
+This repository currently represents the v5.4 AST-first baseline. The active
 engineering goal is to keep the foundation small enough to study while still
 being rigorous enough that direct rules and bounded strategies can grow without
 regressing earlier behavior.

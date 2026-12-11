@@ -11,7 +11,10 @@ from .domain import (
     IntegrationExplanation,
     RealDomain,
     analyze_real_domain,
+    conditional_branches_for,
+    real_domain_for,
 )
+from .parser import parse_raw_ast
 from .strategy import (
     BUDGET_EXHAUSTED,
     DIRECT,
@@ -125,6 +128,8 @@ def _candidate_ast_rules(node: core.ASTNode) -> Sequence[core.RuleAstNode]:
             rules_atomic.r_c_times_f_ast,
         )
     if isinstance(expr, core.CallNode):
+        if expr.func == "ln":
+            return (rules_atomic.r_ln_quadratic_ast, rules_atomic.r_c_times_f_ast)
         if expr.func == "exp":
             return (rules_atomic.r_exp_linear_ast, rules_atomic.r_c_times_f_ast)
         if expr.func == "sin":
@@ -176,15 +181,15 @@ def integrate_term_ast(node: core.ASTNode):
 def integrate_expr_ast(node: core.ASTNode, mode: core.OutputMode = "compat") -> str:
     _LAST_UNRESOLVED_TERMS.clear()
     _LAST_STRATEGY_TRACE.clear()
+    # Restrictions belong to the source, branch primitives to integrated terms.
+    real_domain = real_domain_for(node)
     parts = split_add_terms_ast(node)
     integrated_terms: List[Tuple[int, core.ASTNode]] = []
     statuses: List[str] = []
-    real_domain = RealDomain.all_real()
     branches: List[ConditionalAntiderivative] = []
     budget = StrategyBudget()
     for sign, term in parts:
-        term_domain, term_branches = analyze_real_domain(term)
-        real_domain = real_domain.intersect(term_domain)
+        term_branches = conditional_branches_for(term)
         if sign < 0:
             term_branches = tuple(
                 ConditionalAntiderivative(
@@ -219,7 +224,7 @@ def integrate_expr_ast(node: core.ASTNode, mode: core.OutputMode = "compat") -> 
 
 def integrate_term(expr: str, mode: core.OutputMode = "compat") -> str:
     s = core.strip_outer_parens(expr)
-    tree = core.parse_ast(s)
+    tree = parse_raw_ast(s)
     if tree is None:
         _LAST_UNRESOLVED_TERMS.clear()
         _LAST_STRATEGY_TRACE.clear()
@@ -247,7 +252,7 @@ def integrate_term(expr: str, mode: core.OutputMode = "compat") -> str:
 
 def integrate_expr(expr: str, mode: core.OutputMode = "compat") -> str:
     s = core.strip_outer_parens(expr)
-    tree = core.parse_ast(s)
+    tree = parse_raw_ast(s)
     if tree is None:
         _LAST_UNRESOLVED_TERMS.clear()
         _LAST_STRATEGY_TRACE.clear()
@@ -259,8 +264,8 @@ def integrate_expr(expr: str, mode: core.OutputMode = "compat") -> str:
 
 
 def _integrate_with_mode(expr: str, mode: core.OutputMode) -> str:
-    normalized = core.N(expr)
-    tree = core.parse_ast(normalized)
+    normalized = core._prepare_input(expr)
+    tree = parse_raw_ast(normalized)
     if tree is None:
         _set_last_engine_path("unparsed")
         _LAST_UNRESOLVED_TERMS.clear()
@@ -291,7 +296,7 @@ def I_or_none(expr: str) -> Optional[str]:
 
 
 def explain_integration(expr: str) -> IntegrationExplanation:
-    """Integrate in compatibility mode and return structured v5.3 evidence."""
+    """Integrate in compatibility mode and return structured evidence."""
     output = I(expr)
     return IntegrationExplanation(
         input_expression=expr,

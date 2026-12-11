@@ -1,4 +1,4 @@
-"""Structured real-domain and conditional-antiderivative analysis for v5.3.
+"""Structured real-domain and conditional-antiderivative analysis.
 
 The integration engine intentionally keeps its compatibility string API.  This
 module adds a separate, inspectable representation for the real-domain facts
@@ -19,7 +19,7 @@ from .ast_nodes import ASTNode, BinOpNode, CallNode, NumberNode, SymbolNode, Una
 
 @dataclass(frozen=True)
 class RealConstraint:
-    """One strict inequality over a normalized AST expression."""
+    """One strict bound or nonzero condition over an AST expression."""
 
     subject: ASTNode
     relation: str
@@ -107,7 +107,7 @@ class ConditionalAntiderivative:
 
 @dataclass(frozen=True)
 class IntegrationExplanation:
-    """Public v5.3 explanation report, separate from the compatibility string."""
+    """Public explanation report, separate from the compatibility string."""
 
     input_expression: str
     output_expression: str
@@ -129,6 +129,11 @@ def _normalize_conjunction(
     upper_bounds: dict[str, RealConstraint] = {}
 
     for constraint in constraints:
+        if constraint.relation == "!=":
+            # Periodic pole exclusions are independent of interval bounds.
+            if constraint not in normalized:
+                normalized.append(constraint)
+            continue
         subject_key = core.ast_to_string(core.simplify_ast(constraint.subject))
         relation_key = (subject_key, constraint.relation)
         prior = lower_bounds.get(subject_key) if constraint.relation == ">" else upper_bounds.get(subject_key)
@@ -159,13 +164,6 @@ def _normalize_conjunction(
     return tuple(normalized)
 
 
-@dataclass(frozen=True)
-class _ReciprocalSqrtQuadratic:
-    family: str
-    normalized_argument: ASTNode
-    coefficient: Fraction
-
-
 def _sqrt_fraction_exact(value: Fraction) -> Optional[Fraction]:
     if value < 0:
         return None
@@ -176,107 +174,116 @@ def _sqrt_fraction_exact(value: Fraction) -> Optional[Fraction]:
     return Fraction(numerator, denominator)
 
 
-def _classify_reciprocal_sqrt_quadratic(node: ASTNode) -> Optional[_ReciprocalSqrtQuadratic]:
-    """Classify the exact reciprocal-root quadratics supported by radical rules."""
-    n = core.simplify_ast(node)
-    if not isinstance(n, BinOpNode) or n.op != "/":
-        return None
-    denominator = core.simplify_ast(n.right)
-    if not isinstance(denominator, CallNode) or denominator.func != "sqrt":
-        return None
-    numerator = core._as_exact_fraction(n.left)
-    if numerator is None:
-        return None
+def _x_bound(relation: str, value: Fraction) -> RealConstraint:
+    return RealConstraint(SymbolNode("x"), relation, value)
 
-    poly = core.poly_from_ast(denominator.arg)
-    if poly is None or max(poly.keys(), default=0) != 2:
-        return None
+
+def _positive_domain(argument: ASTNode) -> RealDomain:
+    """Solve q(x) > 0 for ln(q) and denominators sqrt(q)."""
+    poly = core.quadratic_or_lower(argument)
+    if poly is None:
+        return RealDomain.unknown("positivity not proven for this argument")
     a = poly.get(2, Fraction(0))
     b = poly.get(1, Fraction(0))
     c = poly.get(0, Fraction(0))
     if a == 0:
-        return None
+        if b == 0:
+            return RealDomain.all_real() if c > 0 else RealDomain(())
+        bound = _x_bound(">" if b > 0 else "<", -c / b)
+        return RealDomain(((bound,),))
 
-    completed_square = 4 * a * c - b * b
-    if a < 0:
-        sqrt_scale = _sqrt_fraction_exact(-a)
-        sqrt_discriminant = _sqrt_fraction_exact(-completed_square)
-        if sqrt_scale is None or sqrt_discriminant is None or sqrt_scale == 0 or sqrt_discriminant == 0:
-            return None
-        argument = build.linear_ast((-2 * a) / sqrt_discriminant, (-b) / sqrt_discriminant)
-        return _ReciprocalSqrtQuadratic("asin", argument, numerator / sqrt_scale)
+    discriminant = b * b - 4 * a * c
+    if discriminant < 0:
+        return RealDomain.all_real() if a > 0 else RealDomain(())
+    if discriminant == 0 and a < 0:
+        return RealDomain(())
+    root = _sqrt_fraction_exact(discriminant)
+    if root is None:
+        # Keep an exact predicate when endpoints cannot be Fractions.
+        condition = RealConstraint(core.poly_to_ast(poly), ">", Fraction(0))
+        return RealDomain(((condition,),))
 
-    sqrt_scale = _sqrt_fraction_exact(a)
-    if sqrt_scale is None or sqrt_scale == 0:
-        return None
-    if completed_square > 0:
-        sqrt_gap = _sqrt_fraction_exact(completed_square)
-        if sqrt_gap is None or sqrt_gap == 0:
-            return None
-        argument = build.linear_ast((2 * a) / sqrt_gap, b / sqrt_gap)
-        return _ReciprocalSqrtQuadratic("asinh", argument, numerator / sqrt_scale)
-    if completed_square < 0:
-        sqrt_gap = _sqrt_fraction_exact(-completed_square)
-        if sqrt_gap is None or sqrt_gap == 0:
-            return None
-        argument = build.linear_ast((2 * a) / sqrt_gap, b / sqrt_gap)
-        return _ReciprocalSqrtQuadratic("acosh_log", argument, numerator / sqrt_scale)
-    return None
+    center = -b / (2 * a)
+    radius = root / (2 * abs(a))
+    left, right = center - radius, center + radius
+    if a > 0:
+        return RealDomain(((_x_bound("<", left),), (_x_bound(">", right),)))
+    return RealDomain(((_x_bound(">", left), _x_bound("<", right)),))
 
 
-def _affine_constraint(subject: ASTNode, relation: str, bound: Fraction) -> RealConstraint:
-    """Solve an exact affine inequality to an ``x`` inequality when possible."""
-    pair = core._extract_linear_pair_exact(subject)
-    if pair is None:
-        return RealConstraint(subject, relation, bound)
-    slope, intercept = pair
-    if slope == 0:
-        return RealConstraint(subject, relation, bound)
-    solved_bound = (bound - intercept) / slope
-    solved_relation = relation
-    if slope < 0:
-        solved_relation = ">" if relation == "<" else "<"
-    return RealConstraint(SymbolNode("x"), solved_relation, solved_bound)
+def real_domain_for(node: ASTNode) -> RealDomain:
+    """Prove the domain of the input tree before combining or cancelling terms."""
+    if isinstance(node, NumberNode) or node == SymbolNode("x"):
+        return RealDomain.all_real()
+    if isinstance(node, UnaryNode):
+        return real_domain_for(node.operand)
+    if isinstance(node, CallNode):
+        if node.func == "ln":
+            return _positive_domain(node.arg)
+        if node.func in {"sin", "cos", "exp", "atan", "asinh"}:
+            return real_domain_for(node.arg)
+        if node.func in {"tan", "cot"}:
+            poly = core.quadratic_or_lower(node.arg)
+            if poly is not None:
+                if not poly:
+                    return RealDomain.all_real() if node.func == "tan" else RealDomain(())
+                func = "cos" if node.func == "tan" else "sin"
+                denominator = CallNode(func, core.poly_to_ast(poly))
+                pole = RealConstraint(denominator, "!=", Fraction(0))
+                return RealDomain(((pole,),))
+    if isinstance(node, BinOpNode):
+        if node.op in {"+", "-", "*"}:
+            return real_domain_for(node.left).intersect(real_domain_for(node.right))
+        if node.op == "^" and isinstance(node.right, NumberNode):
+            exponent = Fraction(node.right.value)
+            if exponent.denominator == 1 and exponent > 0:
+                return real_domain_for(node.left)
+        if node.op == "/":
+            if isinstance(node.right, CallNode) and node.right.func == "sqrt":
+                return real_domain_for(node.left).intersect(_positive_domain(node.right.arg))
+            denominator = core.quadratic_or_lower(node.right)
+            if denominator is not None and set(denominator) == {0}:
+                return real_domain_for(node.left)
+    return RealDomain.unknown("real-domain analysis not implemented for this term")
+
+
+def conditional_branches_for(node: ASTNode) -> Tuple[ConditionalAntiderivative, ...]:
+    """Build acosh branches only for the normalized reciprocal-root template."""
+    n = core.simplify_ast(node)
+    if not isinstance(n, BinOpNode) or n.op != "/":
+        return ()
+    if not isinstance(n.right, CallNode) or n.right.func != "sqrt":
+        return ()
+    numerator = core._as_exact_fraction(n.left)
+    poly = core.quadratic_or_lower(n.right.arg)
+    if numerator is None or not poly or poly.get(2, 0) <= 0:
+        return ()
+    a = poly[2]
+    b = poly.get(1, Fraction(0))
+    c = poly.get(0, Fraction(0))
+    scale = _sqrt_fraction_exact(a)
+    gap = _sqrt_fraction_exact(b * b - 4 * a * c)
+    if not scale or not gap:
+        return ()
+
+    argument = build.linear_ast(2 * a / gap, b / gap)
+    coefficient = numerator / scale
+    negative = _x_bound("<", (-b - gap) / (2 * a))
+    positive = _x_bound(">", (-b + gap) / (2 * a))
+    negative_argument = core.simplify_ast(UnaryNode("-", argument))
+    return (
+        ConditionalAntiderivative(
+            node, (negative,), build.scale_merged(-coefficient, CallNode("acosh", negative_argument))
+        ),
+        ConditionalAntiderivative(
+            node, (positive,), build.scale_merged(coefficient, CallNode("acosh", argument))
+        ),
+    )
 
 
 def analyze_real_domain(node: ASTNode) -> Tuple[RealDomain, Tuple[ConditionalAntiderivative, ...]]:
     """Return proven real-domain facts and optional branch antiderivatives."""
-    profile = _classify_reciprocal_sqrt_quadratic(node)
-    if profile is None:
-        n = core.simplify_ast(node)
-        if (
-            isinstance(n, BinOpNode)
-            and n.op == "/"
-            and isinstance(core.simplify_ast(n.right), CallNode)
-            and core.simplify_ast(n.right).func == "sqrt"
-        ):
-            return RealDomain.unknown("reciprocal-square-root domain not proven exactly"), ()
-        return RealDomain.unknown("real-domain analysis not implemented for this term"), ()
-
-    argument = profile.normalized_argument
-    lower = _affine_constraint(argument, ">", Fraction(-1))
-    upper = _affine_constraint(argument, "<", Fraction(1))
-    if profile.family == "asin":
-        return RealDomain(((lower, upper),)), ()
-    if profile.family == "asinh":
-        return RealDomain.all_real(), ()
-
-    negative = _affine_constraint(argument, "<", Fraction(-1))
-    positive = _affine_constraint(argument, ">", Fraction(1))
-    negative_argument = core.simplify_ast(UnaryNode("-", argument))
-    negative_branch = build.scale_merged(
-        -profile.coefficient,
-        CallNode("acosh", negative_argument),
-    )
-    positive_branch = build.scale_merged(
-        profile.coefficient,
-        CallNode("acosh", argument),
-    )
-    branches = (
-        ConditionalAntiderivative(node, (negative,), negative_branch),
-        ConditionalAntiderivative(node, (positive,), positive_branch),
-    )
-    return RealDomain(((negative,), (positive,))), branches
+    return real_domain_for(node), conditional_branches_for(node)
 
 
 __all__ = [
